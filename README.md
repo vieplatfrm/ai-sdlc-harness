@@ -186,6 +186,7 @@ If the issue repo is not the specs repo, send `repository_dispatch` type `harnes
 | Artifacts pass their validators, 3 tries, then `needs-human` | Stop hook; `finish` step; `validate.yml` |
 | Front matter facts (`upstream`, `status`, `decisions` defaults) | Written by the harness (`gate.py stamp`), not the agent |
 | Humans merge | Rulesets; the App is not a bypass actor |
+| Sees only the harness: no personal settings, skills, MCP servers or connectors, no `~/AGENTS.md`; uses the harness skills (`Skill` tool) | `harness` starts `claude` with `--setting-sources project,local --strict-mcp-config`; the same in CI |
 
 ## Status
 

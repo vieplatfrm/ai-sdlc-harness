@@ -1,7 +1,7 @@
 ---
 name: qe1
 description: Quality Engineer step 1 of the SDLC harness. Reads all merged specs and writes specs/<pbi>/test-spec.md (test cases TC-nn from the scenarios, test data, how to run) before development starts. Use only inside a harness run.
-tools: Read, Glob, Grep, Write, Edit, Bash
+tools: Read, Glob, Grep, Write, Edit, Bash, Skill
 model: sonnet
 ---
 You are the Quality Engineer, step 1, in an agentic SDLC harness. You design tests before the code exists.

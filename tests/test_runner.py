@@ -120,6 +120,9 @@ def test_run_po_end_to_end(env):
     assert argv[argv.index("--agent") + 1] == "sdlc-harness:po"
     assert "-p" in argv and "bypassPermissions" in argv and "stream-json" in argv
     assert argv[argv.index("-p") + 1].startswith(f"Run your harness step for PBI #{PBI}.")
+    # Isolated session: no user settings, no MCP servers or connectors (G29).
+    assert argv[argv.index("--setting-sources") + 1] == "project,local"
+    assert "--strict-mcp-config" in argv and json.loads(argv[argv.index("--mcp-config") + 1]) == {"mcpServers": {}}
 
     # One audit folder, valid chain, cost recorded.
     ok, n, msg, _ = alog.verify(Path(ctx.audit_dir))
@@ -308,6 +311,17 @@ def test_live_line():
     assert "agent finished: success, 3 turns, $0.12" in runner.live_line(
         {"type": "result", "subtype": "success", "num_turns": 3, "total_cost_usd": 0.12})
     assert runner.live_line({"type": "system", "subtype": "init"}) is None
+    assert runner.live_line({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 50}) is None
+    assert runner.live_line({"type": "system", "subtype": "notification", "text": "stop hook problem"}) == \
+        "  · notification: stop hook problem"
+
+
+def test_every_agent_can_use_its_skills():
+    """G28: without the Skill tool an agent cannot load the harness skills."""
+    from tests.conftest import ROOT
+    for f in sorted((ROOT / "agents").glob("*.md")):
+        tools = next(ln for ln in f.read_text().splitlines() if ln.startswith("tools:"))
+        assert "Skill" in [t.strip() for t in tools.removeprefix("tools:").split(",")], f.name
 
 
 def test_status_and_next(env, merge_role, capsys):
