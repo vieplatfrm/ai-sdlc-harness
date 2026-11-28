@@ -9,9 +9,14 @@
     harness finish  --run-id <id> [--no-pr]
     harness status  --pbi 1                           # where the PBI is, and what can run next
     harness next    --pbi 1
+    harness clean   [--run-id <id>] [--all]           # remove kept worktrees
 
 Without --run-id, a stage continues the latest unfinished run of that role and PBI.
 Without `pip install -e`, call it as `python <harness>/harness/runner.py ...`.
+
+Git: a local run never switches your clone. It works in worktrees under
+~/.harness/work/<run_id>/ (specs, and code for dev/sa/qe2), made from origin. After the PR
+they are removed; the work branch stays in your clone. In CI the checkouts are used in place.
 
 One run = one audit folder (local: ~/.harness/audit/<run_id>, CI: $HARNESS_AUDIT_DIR).
 The hooks write into the same folder. runner.json in that folder holds the run context.
@@ -37,6 +42,7 @@ from harness import frontmatter as fm  # noqa: E402
 from harness import gitutil  # noqa: E402
 from harness import markdown as md  # noqa: E402
 from harness import runner_stages as rs  # noqa: E402
+from harness import worktree as wt  # noqa: E402
 from harness.audit import log as alog  # noqa: E402
 from harness.gates import ops  # noqa: E402
 
@@ -62,6 +68,9 @@ class RunContext:
     model: str
     offline: bool = False
     stages: dict = field(default_factory=dict)
+    specs_clone: str | None = None     # the person's clones: config, fetch, gate, worktree admin
+    code_clone: str | None = None
+    work_dir: str | None = None        # local: ~/.harness/work/<run_id> (specs_dir, code_dir are in it)
 
     def save(self) -> None:
         Path(self.audit_dir).mkdir(parents=True, exist_ok=True)
@@ -72,7 +81,7 @@ class RunContext:
         return cls(**json.loads((Path(audit_dir) / CONTEXT).read_text(encoding="utf-8")))
 
     def cfg(self) -> dict:
-        return hc.load_config(self.specs_dir)
+        return hc.load_config(self.specs_clone or self.specs_dir)
 
     def step(self, cfg: dict | None = None) -> rs.Step:
         return rs.Step(cfg=cfg or self.cfg(), role=self.role, pbi=self.pbi, task=self.task,
@@ -97,6 +106,11 @@ def say(msg: str = "") -> None:
 
 def local_root(cfg: dict) -> Path:
     path = (((cfg.get("audit") or {}).get("local") or {}).get("path")) or "~/.harness/audit/"
+    return Path(path).expanduser()
+
+
+def work_root(cfg: dict) -> Path:
+    path = ((cfg.get("runner") or {}).get("local_work_dir")) or "~/.harness/work/"
     return Path(path).expanduser()
 
 
@@ -145,7 +159,8 @@ def new_context(args) -> RunContext:
                      pr_number=getattr(args, "pr_number", None) or None,
                      specs_dir=str(specs_dir), code_dir=str(code_dir) if code_dir else None,
                      run_id=run_id, audit_dir=str(audit_dir.resolve()), model=rs.model_for(cfg, role),
-                     offline=bool(getattr(args, "offline", False)))
+                     offline=bool(getattr(args, "offline", False)),
+                     specs_clone=str(specs_dir), code_clone=str(code_dir) if code_dir else None)
     alog.init_run(audit_dir, run_id=run_id, role=role, pbi_id=ctx.pbi, task=ctx.task,
                   source="ci" if in_ci() else "local", harness_version=cfg.get("harness_version"),
                   template_version=cfg.get("template_version"), model=ctx.model,
@@ -163,9 +178,9 @@ def load_context(args) -> RunContext:
         ctx = RunContext.load(Path(env_dir))
         ctx.audit_dir = str(Path(env_dir).resolve())
         if os.environ.get("HARNESS_SPECS_DIR"):
-            ctx.specs_dir = str(Path(os.environ["HARNESS_SPECS_DIR"]).resolve())
+            ctx.specs_dir = ctx.specs_clone = str(Path(os.environ["HARNESS_SPECS_DIR"]).resolve())
         if os.environ.get("HARNESS_CODE_DIR"):
-            ctx.code_dir = str(Path(os.environ["HARNESS_CODE_DIR"]).resolve())
+            ctx.code_dir = ctx.code_clone = str(Path(os.environ["HARNESS_CODE_DIR"]).resolve())
         ctx.save()
         return ctx
     root = local_root(hc.load_config(_specs_dir(args)))
@@ -212,9 +227,11 @@ def _github(offline: bool):
 
 def stage_gate(ctx: RunContext, as_json: bool = False) -> bool:
     cfg = ctx.cfg()
-    ref = specs_ref(cfg, Path(ctx.specs_dir), ctx.offline)
-    report = ops.entry_gate(cfg, ctx.role, ctx.pbi, Path(ctx.specs_dir), ref, task=ctx.task,
-                            code_repo=ctx.code_dir, offline=ctx.offline, github=_github(ctx.offline))
+    clone = Path(ctx.specs_clone or ctx.specs_dir)
+    ref = specs_ref(cfg, clone, ctx.offline)
+    report = ops.entry_gate(cfg, ctx.role, ctx.pbi, clone, ref, task=ctx.task,
+                            code_repo=ctx.code_clone or ctx.code_dir, offline=ctx.offline,
+                            github=_github(ctx.offline))
     ops.audit_gate(Path(ctx.audit_dir), report)
     say(json.dumps(report, indent=2) if as_json else ops.format_gate(report))
     if not report["ready"] and not ctx.offline:
@@ -226,18 +243,98 @@ def stage_gate(ctx: RunContext, as_json: bool = False) -> bool:
     return report["ready"]
 
 
+def _fetch(clone: Path, ref: str, required: bool = False) -> None:
+    try:
+        rs.run_git(clone, "fetch", "-q", "origin", ref, auth=True)
+    except RuntimeError as exc:
+        if required:
+            raise rs.StageError(f"cannot fetch origin/{ref} in {clone}: {exc}") from exc
+        print(f"warning: cannot fetch origin/{ref} in {clone}: {exc}", file=sys.stderr)
+
+
+def make_worktrees(ctx: RunContext, cfg: dict) -> list[str]:
+    """Local run: worktrees under ~/.harness/work/<run_id>, made from origin. The person's
+    clones keep their branch and their uncommitted changes. Returns notes to print."""
+    repos = cfg.get("repos") or {}
+    specs_default = repos.get("specs_default_branch", "main")
+    code_default = repos.get("code_default_branch", "develop")
+    branch, _ = ctx.step(cfg).branches()
+    owned, root = work_root(cfg), work_root(cfg) / ctx.run_id
+    specs_clone = Path(ctx.specs_clone or ctx.specs_dir)
+    code_clone = Path(ctx.code_clone) if ctx.code_clone else None
+    notes: list[str] = []
+
+    _fetch(specs_clone, specs_default)
+    if code_clone:
+        _fetch(code_clone, code_default)
+    work_clone = code_clone if ctx.role == "dev" else specs_clone
+    if ctx.pr_number:  # rework: continue the PR branch
+        _fetch(work_clone, branch, required=True)
+
+    if ctx.role == "dev":  # the agent reads merged specs; it writes code
+        specs, _ = wt.create(specs_clone, root / "specs", gitutil.merged_ref(specs_clone, specs_default))
+    else:
+        start = f"origin/{branch}" if ctx.pr_number else gitutil.merged_ref(specs_clone, specs_default)
+        specs, note = wt.create(specs_clone, root / "specs", start, branch, owned_root=owned)
+        notes += [note] if note else []
+    code = None
+    if code_clone and ctx.role in rs.NEEDS_CODE:
+        if ctx.role == "dev":
+            start = f"origin/{branch}" if ctx.pr_number else gitutil.merged_ref(code_clone, code_default)
+            code, note = wt.create(code_clone, root / "code", start, branch, owned_root=owned)
+            notes += [note] if note else []
+        else:  # sa, qe2 read the code only
+            code, _ = wt.create(code_clone, root / "code", gitutil.merged_ref(code_clone, code_default))
+    ctx.work_dir, ctx.specs_dir = str(root), str(specs)
+    ctx.code_dir = str(code) if code else None
+    ctx.save()
+    return notes
+
+
+def remove_worktrees(ctx: RunContext) -> None:
+    if not ctx.work_dir:
+        return
+    root = Path(ctx.work_dir)
+    for clone, name in ((ctx.specs_clone, "specs"), (ctx.code_clone, "code")):
+        if clone and (root / name).exists():
+            wt.remove(Path(clone), root / name)
+    shutil.rmtree(root, ignore_errors=True)
+
+
 def stage_prepare(ctx: RunContext) -> str:
-    step = ctx.step()
-    branch = rs.prepare(step, require_clean=not in_ci())
-    ctx.mark("prepare", branch=branch)
-    say(f"prepare: on branch {branch} in {step.work_dir}")
+    cfg = ctx.cfg()
+    if in_ci():  # fresh checkouts: work in place
+        branch = rs.prepare(ctx.step(cfg))
+    else:
+        for note in make_worktrees(ctx, cfg):
+            say(f"note: {note}")
+        branch = rs.prepare(ctx.step(cfg), checkout=False)
+    ctx.mark("prepare", branch=branch, work_dir=ctx.work_dir)
+    say(f"prepare: branch {branch} in {ctx.step(cfg).work_dir}")
+    if ctx.work_dir:
+        say(f"         your clone {ctx.specs_clone} is not touched")
     return branch
+
+
+def config_env(ctx: RunContext) -> dict:
+    """The variables that harness.yaml and harness-overrides.yaml use, with their values.
+    A worktree has no copy of the clone's gitignored .env, so the hooks get them from
+    the environment. Nothing else from .env reaches the agent."""
+    clone = Path(ctx.specs_clone or ctx.specs_dir)
+    text = ""
+    for f in (HARNESS_HOME / "harness" / "harness.yaml", clone / "harness-overrides.yaml"):
+        if f.is_file():
+            text += f.read_text(encoding="utf-8")
+    names = {m.group(1) or m.group(3) for m in hc._VAR_RE.finditer(text)} - {None}
+    values = hc.config_vars(clone)
+    return {n: values[n] for n in names if n in values}
 
 
 def agent_env(ctx: RunContext, cfg: dict) -> dict:
     """The agent's environment: run context in, GitHub tokens out (P4)."""
     drop = ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_OUTPUT")
     env = {k: v for k, v in os.environ.items() if k not in drop}
+    env.update(config_env(ctx))
     base = (cfg.get("repos") or {}).get("code_default_branch", "develop")
     env.update({
         "HARNESS_HOME": str(HARNESS_HOME), "HARNESS_ROLE": ctx.role, "HARNESS_PBI": ctx.pbi,
@@ -343,6 +440,9 @@ def stage_finish(ctx: RunContext, open_pr: bool = True) -> dict:
         say(f"finish: committed on {result['branch']} (no push, no PR: --no-pr)")
     else:
         say(f"finish: PR {result['pr_url']}")
+    if result["outcome"] == "pr_opened" and ctx.work_dir:
+        remove_worktrees(ctx)  # the branch is pushed, and stays in the clone
+        ctx.mark("finish", **{k: v for k, v in result.items() if k != "cost"}, worktree="removed")
     return result
 
 
@@ -354,6 +454,11 @@ def summary(ctx: RunContext) -> None:
             info = {k: v for k, v in ctx.stages[name].items() if k != "at"}
             say(f"{name:<8} {json.dumps(info)}")
     say(f"audit    {ctx.audit_dir} ({n} events, hash chain {'valid' if ok else 'INVALID: ' + msg})")
+    branch = (ctx.stages.get("prepare") or {}).get("branch")
+    if ctx.work_dir and Path(ctx.work_dir).exists():
+        say(f"worktree {ctx.work_dir} (kept; `harness clean --run-id {ctx.run_id}` removes it)")
+    elif branch and ctx.specs_clone:
+        say(f"branch   {branch} (in your clone: git switch {branch})")
     fin = ctx.stages.get("finish") or {}
     if fin.get("outcome") == "pr_opened":
         say(f"next     review and merge the PR, then run: harness next --pbi {ctx.pbi}")
@@ -474,6 +579,32 @@ def cmd_run(args) -> int:
         summary(ctx)
 
 
+def cmd_clean(args) -> int:
+    """Remove the worktrees of local runs: finished runs, one --run-id, or --all."""
+    cfg = hc.load_config(_specs_dir(args))
+    removed = 0
+    for p in sorted(local_root(cfg).glob(f"*/{CONTEXT}")):
+        try:
+            c = RunContext.load(p.parent)
+        except (OSError, ValueError, TypeError):
+            continue
+        if not c.work_dir or not Path(c.work_dir).exists():
+            continue
+        if args.run_id and c.run_id != args.run_id:
+            continue
+        if not (args.all or args.run_id or "finish" in c.stages):
+            say(f"keep   {c.work_dir} (run not finished; use --all or --run-id)")
+            continue
+        remove_worktrees(c)
+        removed += 1
+        say(f"remove {c.work_dir}")
+    root = work_root(cfg)
+    for clone in {_specs_dir(args)}:
+        gitutil.git(clone, "worktree", "prune", check=False)
+    say(f"{removed} worktree folder(s) removed" + (f" under {root}" if removed else ""))
+    return EXIT_OK
+
+
 def cmd_gate(args) -> int:
     ctx = new_context(args)
     if not args.json:
@@ -552,6 +683,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = step_args(sub.add_parser("finish", help="stamp, exit gate, commit, push, PR, status"), new=False)
     sp.add_argument("--no-pr", action="store_true")
     sp.set_defaults(fn=cmd_finish)
+
+    sp = sub.add_parser("clean", help="remove the worktrees of local runs")
+    sp.add_argument("--repo", default=".")
+    sp.add_argument("--run-id")
+    sp.add_argument("--all", action="store_true", help="also runs that did not finish")
+    sp.set_defaults(fn=cmd_clean)
 
     for name, fn, text in (("status", cmd_status, "where the PBI is"), ("next", cmd_next, "what can run now")):
         sp = sub.add_parser(name, help=text)

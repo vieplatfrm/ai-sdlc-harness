@@ -75,7 +75,22 @@ harness run    --role po --pbi 1 --interactive    # watch and step in: a Claude 
 harness run    --role dev --pbi 1 --task T-01 --code-dir ../code-repo
 harness run    --role ba --pbi 1 --pr-number 7    # rework after "changes requested" on PR #7
 harness status --pbi 1                            # artifact, status, PR and gate for every role
+harness clean                                     # remove kept worktrees of finished runs
 ```
+
+**Git is the runner's job.** A local run never switches your clone or touches your uncommitted changes. It
+fetches `origin` and works in its own worktrees under `~/.harness/work/<run_id>/`:
+
+| Role | `specs/` worktree | `code/` worktree |
+|---|---|---|
+| po, ba, sa, tl, qe1, qe2 | branch `spec/<pbi>/<role>` from `origin/main` | sa, qe2: `origin/develop`, read only |
+| dev | `origin/main`, read only | branch `feature/<pbi>-<task>` from `origin/develop` |
+| rework (`--pr-number`) | from the PR branch | dev: from the PR branch |
+
+After the PR, the worktrees are removed. The work branch stays in your clone (`git switch spec/1/po` to look).
+With `--no-pr` or when a human is needed, the worktree is kept and the summary prints its path. A new run of
+the same step replaces it. If you have the work branch checked out yourself, the run works detached and still
+pushes the branch. In CI the fresh checkouts are used in place.
 
 Run the stages one by one to see each part. Without `--run-id`, a stage continues the latest unfinished run of
 that role and PBI:
@@ -92,7 +107,6 @@ harness finish  --role po --pbi 1 [--no-pr]
 - GitHub access uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`. The agent never gets a token (P4).
 - The headless agent runs with `--permission-mode bypassPermissions`, as in CI. The hooks still block writes
   outside the role's outputs, `gh`, push, merge and secret reads.
-- `prepare` stops if the work tree has uncommitted changes.
 
 Exit codes: `0` done, `1` not ready or needs a human, `2` usage or setup error.
 

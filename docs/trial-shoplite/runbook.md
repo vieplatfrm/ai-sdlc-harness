@@ -36,7 +36,8 @@ harness run  --role <role> --pbi 1          # gate → prepare → agent → fin
 # review the PR on GitHub, answer the Open Questions, merge
 harness status --pbi 1                      # check, then the next role
 ```
-- To watch the agent work: add `--interactive`. To keep it local: add `--no-pr`.
+- Git is handled for you: any branch, local edits are fine. The run works in `~/.harness/work/<run_id>/`.
+- To watch the agent work: add `--interactive`. To keep it local: add `--no-pr` (then `harness clean`).
 - Dev runs per task: `harness run --role dev --pbi 1 --task T-01` (the code repo is found at `../ai-sdlc-code1`).
 - Changes requested on a PR: `harness run --role <role> --pbi 1 --pr-number <n>`.
 - Stage by stage: `harness gate|prepare|agent|finish --role <role> --pbi 1`.

@@ -86,8 +86,10 @@ def env(specs_repo, tmp_path, monkeypatch):
                  "HARNESS_SPECS_DIR"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(runner, "local_root", lambda cfg: tmp_path / "audit")
+    monkeypatch.setattr(runner, "work_root", lambda cfg: tmp_path / "work")
     monkeypatch.setattr(rs, "_auth_args", lambda: [])  # file remote: no token header
-    return {"repo": specs_repo, "origin": origin, "adapter": adapter, "audit": tmp_path / "audit"}
+    return {"repo": specs_repo, "origin": origin, "adapter": adapter, "audit": tmp_path / "audit",
+            "work": tmp_path / "work"}
 
 
 def only_run(audit: Path) -> runner.RunContext:
@@ -181,11 +183,104 @@ def test_no_output_needs_human(env, monkeypatch):
     assert only_run(env["audit"]).stages["finish"]["outcome"] == "needs_human"
 
 
-def test_prepare_refuses_a_dirty_work_tree(env):
-    (env["repo"] / "README.md").write_text("local edit\n")
-    code = runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
-    assert code == 2
-    assert "prepare" not in only_run(env["audit"]).stages
+def worktree_paths(repo: Path) -> list[Path]:
+    out = git(repo, "worktree", "list", "--porcelain")
+    return [Path(line.split(" ", 1)[1]) for line in out.splitlines() if line.startswith("worktree ")]
+
+
+def test_your_clone_is_not_touched(env):
+    """The person's clone stays on its own branch with its own uncommitted change."""
+    repo = env["repo"]
+    git(repo, "switch", "-q", "-c", "my-work")
+    (repo / "README.md").write_text("local edit\n")
+    (repo / "notes.txt").write_text("untracked\n")
+    before = git(repo, "status", "--porcelain")
+
+    code = runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(repo), "--offline"])
+    assert code == 0
+    assert git(repo, "branch", "--show-current").strip() == "my-work"
+    assert git(repo, "status", "--porcelain") == before
+    assert (repo / "README.md").read_text() == "local edit\n"
+    assert not (repo / "specs").exists()
+
+    # After the PR the worktree is gone; the work branch stays in the clone.
+    ctx = only_run(env["audit"])
+    assert ctx.stages["finish"]["worktree"] == "removed"
+    assert not Path(ctx.work_dir).exists()
+    assert worktree_paths(repo) == [repo.resolve()]
+    assert f"specs/{PBI}/product.md" in git(repo, "ls-tree", "-r", "--name-only", f"spec/{PBI}/po")
+
+
+def test_agent_runs_in_the_worktree(env):
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(env["repo"]), "--offline",
+                        "--no-pr"]) == 0
+    ctx = only_run(env["audit"])
+    work = Path(ctx.work_dir)
+    assert work.parent == env["work"] and Path(ctx.specs_dir) == work / "specs"
+    assert ctx.specs_clone == str(env["repo"].resolve())
+    assert (work / "specs" / "specs" / PBI / "product.md").is_file()      # written by the agent there
+    assert git(work / "specs", "branch", "--show-current").strip() == f"spec/{PBI}/po"
+    assert (work / "specs" / ".harness" / "pbi.json").is_file()
+    assert git(work / "specs", "status", "--porcelain").strip() == ""     # output committed, .harness/ ignored
+
+
+def test_no_pr_keeps_the_worktree_and_clean_removes_it(env, capsys):
+    repo = ["--repo", str(env["repo"])]
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, *repo, "--offline", "--no-pr"]) == 0
+    ctx = only_run(env["audit"])
+    assert Path(ctx.work_dir).is_dir()
+    assert "kept" in capsys.readouterr().out
+    assert runner.main(["clean", *repo]) == 0
+    assert not Path(ctx.work_dir).exists()
+    assert worktree_paths(env["repo"]) == [env["repo"].resolve()]
+
+
+def test_clean_keeps_unfinished_runs_unless_all(env):
+    repo = ["--repo", str(env["repo"])]
+    who = ["--role", "po", "--pbi", PBI, *repo]
+    assert runner.main(["gate", *who, "--offline"]) == 0
+    assert runner.main(["prepare", *who]) == 0
+    ctx = only_run(env["audit"])
+    assert runner.main(["clean", *repo]) == 0
+    assert Path(ctx.work_dir).is_dir()
+    assert runner.main(["clean", *repo, "--all"]) == 0
+    assert not Path(ctx.work_dir).exists()
+
+
+def test_a_new_run_replaces_a_kept_worktree(env, monkeypatch):
+    monkeypatch.setenv("FAKE_WRITE", "0")      # first run: no output → needs_human, worktree kept
+    repo = ["--repo", str(env["repo"])]
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, *repo, "--offline", "--run-id", "first"]) == 1
+    first = runner.RunContext.load(env["audit"] / "first")
+    assert Path(first.work_dir).is_dir()
+    assert git(Path(first.specs_dir), "branch", "--show-current").strip() == f"spec/{PBI}/po"
+
+    monkeypatch.setenv("FAKE_WRITE", "1")      # second run of the same step takes the branch over
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, *repo, "--offline", "--run-id", "second"]) == 0
+    assert not Path(first.work_dir).exists()
+    assert runner.RunContext.load(env["audit"] / "second").stages["finish"]["outcome"] == "pr_opened"
+
+
+def test_branch_checked_out_in_your_clone(env, capsys):
+    """You have the work branch checked out: the run works detached and still pushes it."""
+    repo = env["repo"]
+    git(repo, "switch", "-q", "-c", f"spec/{PBI}/po")
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 0
+    out = capsys.readouterr().out
+    assert f"branch spec/{PBI}/po is checked out in {repo.resolve()}" in out
+    assert git(repo, "branch", "--show-current").strip() == f"spec/{PBI}/po"
+    assert f"specs/{PBI}/product.md" in git(env["origin"], "ls-tree", "-r", "--name-only", f"spec/{PBI}/po")
+
+
+def test_config_vars_reach_the_hooks_not_the_rest_of_env_file(env, monkeypatch):
+    (env["repo"] / ".env").write_text("SECRET_THING=abc12345\nREPO_SPEC=specs\n")
+    monkeypatch.delenv("REPO_SPEC")
+    ctx = runner.RunContext(role="po", pbi=PBI, task=None, pr_number=None, specs_dir=str(env["repo"]),
+                            code_dir=None, run_id="r1", audit_dir="/tmp/a", model="m",
+                            specs_clone=str(env["repo"]))
+    e = runner.agent_env(ctx, ctx.cfg())
+    assert e["REPO_SPEC"] == "specs" and e["GITHUB_ORG"] == "example-org"
+    assert "SECRET_THING" not in e
 
 
 def test_per_task_role_needs_task(env):
@@ -249,5 +344,7 @@ def test_ci_jobs_share_the_context(env, tmp_path, monkeypatch, capsys):
     assert runner.main(["finish", "--role", "po", "--pbi", PBI]) == 0
     ctx = runner.RunContext.load(audit)
     assert ctx.run_id == "123-1-po" and ctx.pr_number is None
+    assert ctx.work_dir is None and ctx.specs_dir == str(env["repo"].resolve())   # in place, no worktree
+    assert not env["work"].exists()
     assert ctx.stages["finish"]["outcome"] == "pr_opened"
     assert "outcome=pr_opened" in out_file.read_text()
