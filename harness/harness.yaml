@@ -15,7 +15,7 @@ pbi:
       stale: harness:stale
     project:
       owner_type: organization       # GitHub Apps cannot reach user-owned Projects
-      number: 7                      # from the URL: /orgs/$GITHUB_ORG/projects/7
+      number: 1                      # from the URL: /orgs/$GITHUB_ORG/projects/7
       status_field: Status
       status_map:                    # harness state: your Status option name
         ready: Ready
