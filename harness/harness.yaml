@@ -45,6 +45,10 @@ runner:
   stuck_hours: 24                    # E3 / E5 failure older than this: needs-human
   run_name: "harness pbi-{pbi}-{role}"   # also the concurrency group (E8)
 
+review:                              # PR discussion: the role agent answers the reviewers of its PR
+  discussion: true                   # false: only "changes requested" starts a review run
+  max_agent_rounds: 5                # replies by the agent per PR; then needs-human
+
 models:
   default: standard
   solution_architect: strong

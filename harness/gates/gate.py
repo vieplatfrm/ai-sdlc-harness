@@ -107,6 +107,23 @@ def cmd_pr(args) -> int:
     return _print_findings([ops.OutputReport(str(p), v.run(["pr"], ctx))], args.json)
 
 
+def cmd_replies(args) -> int:
+    """Check the agent's replies of a review run (.harness/replies.json)."""
+    from harness import review
+    cfg = _load(args)
+    work = Path(args.dir)
+    rv = review.read_review(work)
+    if rv is None:
+        raise UsageError(f"{work / review.REVIEW_FILE} not found: this is not a review run")
+    problems = review.check_replies(cfg, rv, review.read_replies(work),
+                                    review.outputs_changed(work, rv.get("head_sha", "")))
+    for line in problems:
+        print(f"[error] replies: {line}")
+    if not problems:
+        print(f"PASS  {len(rv.get('items') or [])} item(s) answered")
+    return 1 if problems else 0
+
+
 def cmd_validate(args) -> int:
     """Run named validators on one file (for ad-hoc and CI use)."""
     cfg = _load(args)
@@ -265,6 +282,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp = common(sub.add_parser("pr", help="validate a PR description"), role=False, pbi=False)
     sp.add_argument("--file", required=True)
     sp.set_defaults(fn=cmd_pr)
+
+    sp = common(sub.add_parser("replies", help="check the replies of a review run"), role=False, pbi=False)
+    sp.add_argument("--dir", default=".", help="the work folder (default: .)")
+    sp.set_defaults(fn=cmd_replies)
 
     sp = common(sub.add_parser("validate", help="run named validators on one file"), role=False, pbi=False)
     sp.add_argument("--file", required=True)

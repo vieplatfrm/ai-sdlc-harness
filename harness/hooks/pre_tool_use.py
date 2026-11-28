@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from harness import config as hc  # noqa: E402
 from harness import gitutil  # noqa: E402
-from harness.gates.ops import PR_DESCRIPTION  # noqa: E402
+from harness.gates.ops import AGENT_FILES  # noqa: E402
 from harness.hooks import common  # noqa: E402
 from harness.validators.code import check_branch_name, check_commit_message  # noqa: E402
 
@@ -76,7 +76,7 @@ def check_write(path: str, run: common.Run, cfg: dict) -> str | None:
         if root is None or (root != target and root not in target.parents):
             continue
         rel = target.relative_to(root).as_posix()
-        if fnmatch.fnmatch(rel, PR_DESCRIPTION) and root == run.work_root():
+        if rel in AGENT_FILES and root == run.work_root():
             return None
         for out in hc.role_outputs(cfg, run.role):
             if out.repo != repo_name:
@@ -88,7 +88,7 @@ def check_write(path: str, run: common.Run, cfg: dict) -> str | None:
                 f"Allowed: {', '.join(allowed_list(cfg, run))}")
     if run.specs_dir is None and run.code_dir is None:
         rel = os.path.relpath(target, run.cwd)
-        if hc.allowed_write(cfg, run.role, rel, run.pbi, run.task) or rel == PR_DESCRIPTION:
+        if hc.allowed_write(cfg, run.role, rel, run.pbi, run.task) or rel in AGENT_FILES:
             return None
         return f"role '{run.role}' may not write {rel}. Allowed: {', '.join(allowed_list(cfg, run))}"
     if Path(tempfile.gettempdir()).resolve() in target.parents:
@@ -99,7 +99,7 @@ def check_write(path: str, run: common.Run, cfg: dict) -> str | None:
 def allowed_list(cfg: dict, run: common.Run) -> list[str]:
     pats = [f"{o.repo}:{hc.expand(p, run.pbi, run.task or '*')}"
             for o in hc.role_outputs(cfg, run.role) for p in o.patterns()]
-    return pats + [PR_DESCRIPTION]
+    return pats + list(AGENT_FILES)
 
 
 # ---------------------------------------------------------------- bash guard

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harness import config as hc
-from harness import gitutil
+from harness import gitutil, review
 from harness.audit import log as alog
 from harness.gates import ops
 
@@ -62,6 +62,10 @@ class Step:
 
     def label(self) -> str:
         return role_label(self.cfg, self.role)
+
+    @property
+    def run_id(self) -> str:
+        return self.audit_dir.name if self.audit_dir else os.environ.get("HARNESS_RUN_ID", "local")
 
     def audit(self, event: str, **fields) -> None:
         if self.audit_dir:
@@ -169,13 +173,16 @@ def prepare(step: Step, checkout: bool = True) -> str:
             run_git(wd, "checkout", "-q", "-B", branch, f"origin/{branch}")
         else:
             run_git(wd, "checkout", "-q", "-B", branch, f"origin/{base}")
-    if step.pr_number:
-        (hdir / "review.md").write_text(review_comments(step), encoding="utf-8")
-    else:
-        (hdir / "review.md").unlink(missing_ok=True)
     (hdir / "pr-description.md").unlink(missing_ok=True)
-
     a = adapter(step.cfg)
+    if step.pr_number:
+        stop = load_review(step, a)
+        if stop:  # no agent run: nothing changes on the PBI
+            step.audit("review_skipped", step="prepare", result=stop)
+            return branch
+    else:
+        review.clear_review(wd)
+
     item = a.get_item(step.pbi)
     (hdir / "pbi.json").write_text(json.dumps(item, indent=2), encoding="utf-8")
     a.set_label(step.pbi, _labels(step.cfg).get("waiting", "harness:waiting"), on=False)
@@ -184,21 +191,34 @@ def prepare(step: Step, checkout: bool = True) -> str:
     return branch
 
 
-def review_comments(step: Step) -> str:
-    from harness.gates.github_client import GitHub
-    gh = GitHub.from_env()
+def pr_repo(step: Step) -> str:
     repos = step.cfg.get("repos") or {}
-    repo = repos.get("code") if step.role == "dev" else repos.get("specs")
-    reviews = gh.get(f"/repos/{repo}/pulls/{step.pr_number}/reviews", per_page=100) or []
-    comments = gh.get(f"/repos/{repo}/pulls/{step.pr_number}/comments", per_page=100) or []
-    out = [f"# Review comments on PR #{step.pr_number}", "",
-           "Change your artifact to answer every comment. Keep the reviewer's decisions."]
-    for r in reviews:
-        if r.get("body"):
-            out += ["", f"## Review ({r.get('state')})", r["body"]]
-    for c in comments:
-        out += ["", f"## On {c.get('path')} line {c.get('line') or c.get('original_line')}", c.get("body", "")]
-    return "\n".join(out) + "\n"
+    return repos.get("code") if step.role == "dev" else repos.get("specs")
+
+
+def load_review(step: Step, a=None) -> str | None:
+    """Review run: write the open items to .harness/review.json. Returns why the agent
+    must not run (None: run it)."""
+    a = a or adapter(step.cfg)
+    repo, (branch, _) = pr_repo(step), step.branches()
+    data = a.pr_review_data(repo, step.pr_number)
+    head = run_git(step.work_dir, "rev-parse", "HEAD").strip()
+    items, stop = review.open_items(data), None
+    if data.get("state") not in (None, "open"):
+        items, stop = [], f"PR #{step.pr_number} is {data.get('state')}"
+    elif not items:
+        stop = "nothing to answer"
+    elif review.rounds(data) >= review.settings(step.cfg)["max_agent_rounds"]:
+        stop = "round limit"
+    review.write_review(step.work_dir, step.pr_number, repo, branch, items, head_sha=head,
+                        url=data.get("url") or "", stop=stop)
+    return stop
+
+
+def review_stop(work_dir: Path) -> str | None:
+    """Why the agent of this review run must not run, or None."""
+    r = review.read_review(work_dir)
+    return (r or {}).get("stop")
 
 
 # ---------------------------------------------------------------- prompt
@@ -210,8 +230,13 @@ def prompt(role: str, pbi: str, task: str | None, work_dir: Path) -> str:
         "Read the PBI with the pbi skill. Read only merged inputs on the default branch.",
         "Write your outputs and .harness/pr-description.md. Run the self-check skill before you finish.",
     ]
-    if (Path(work_dir) / ".harness" / "review.md").is_file():
-        lines.append("This is a rework run. Read .harness/review.md first and answer every comment.")
+    if (Path(work_dir) / review.REVIEW_FILE).is_file():
+        lines = [
+            f"Answer the reviewers of your PR for PBI #{pbi}{t}. Use the review-reply skill.",
+            f"Read {review.REVIEW_MD}. Change your outputs where a reviewer is right.",
+            f"Write one reply per item to {review.REPLIES_FILE}. Update .harness/pr-description.md "
+            "only if the PR changes. Run the self-check skill before you finish.",
+        ]
     return " ".join(lines)
 
 
@@ -251,17 +276,51 @@ def needs_human(step: Step, reason: str) -> dict:
     return {"outcome": "needs_human", "reason": reason}
 
 
+def review_stopped(step: Step, rv: dict, cost) -> dict:
+    """A review run that did not start its agent."""
+    if rv["stop"] != "round limit":
+        step.audit("review_skipped", step="finish", result=rv["stop"])
+        gh_output("outcome", "nothing_to_answer")
+        return {"outcome": "nothing_to_answer", "reason": rv["stop"], "cost": cost}
+    limit = review.settings(step.cfg)["max_agent_rounds"]
+    reason = (f"The {step.role} agent answered PR #{step.pr_number} {limit} times. A human must decide the "
+              f"open items: {', '.join(i['id'] for i in rv.get('items') or [])}.")
+    a = adapter(step.cfg)
+    a.comment_pr(rv["repo"], step.pr_number, f"Harness: {reason}\n\n" + review.marker("limit", step.run_id))
+    return needs_human(step, reason)
+
+
+def post_replies(step: Step, a, rv: dict, sha: str) -> None:
+    """Post the agent's replies (the agent has no token, P4). A thread gets a reply in the
+    thread; a PR comment or a review body gets a PR comment that quotes it."""
+    items = {i["id"]: i for i in rv.get("items") or []}
+    label = step.label()
+    changed = sha != rv.get("head_sha")
+    for r in review.read_replies(step.work_dir) or []:
+        item = items[r["id"]]
+        body = review.reply_body(label, r, item, step.run_id, sha if changed else None)
+        if item["kind"] == "thread":
+            url = a.reply_thread(rv["repo"], step.pr_number, item["reply_to"], body)
+        else:
+            url = a.comment_pr(rv["repo"], step.pr_number, body)
+        step.audit("review_reply", step="finish", result=r["action"], item=r["id"], url=url)
+
+
 def finish(step: Step, open_pr: bool = True) -> dict:
     """Stamp, final exit gate, commit, scope check, then push + PR + status.
-    Returns {"outcome": "pr_opened" | "committed" | "needs_human", ...}."""
+    Returns {"outcome": "pr_opened" | "replied" | "nothing_to_answer" | "committed" | "needs_human", ...}.
+    A review run (.harness/review.json) checks and posts the agent's replies after the push."""
     cost = record_cost(step)
     state = {}
     if step.audit_dir and (step.audit_dir / "state.json").is_file():
         state = json.loads((step.audit_dir / "state.json").read_text())
+    wd, sd = step.work_dir, step.specs_dir
+    rv = review.read_review(wd) if step.pr_number else None
+    if rv and rv.get("stop"):
+        return review_stopped(step, rv, cost)
     if state.get("outcome") == "needs_human":
         return needs_human(step, f"The exit validators failed {state.get('tries')} times. See the run log.")
 
-    wd, sd = step.work_dir, step.specs_dir
     branch, base = step.branches()
     specs_ref = gitutil.merged_ref(sd, (step.cfg.get("repos") or {}).get("specs_default_branch", "main"))
     ops.stamp(step.cfg, step.role, step.pbi, wd, sd, specs_ref, task=step.task)
@@ -272,8 +331,11 @@ def finish(step: Step, open_pr: bool = True) -> dict:
                             head="HEAD")
     problems = [f"{r.path}: {f}" for r in reports for f in r.findings if f.severity == "error"]
     pr_desc = wd / ops.PR_DESCRIPTION
-    if not pr_desc.is_file():
+    if not pr_desc.is_file() and not rv:  # a review run keeps the PR description unless it changes
         problems.append(f"{ops.PR_DESCRIPTION} is missing")
+    if rv:
+        problems += review.check_replies(step.cfg, rv, review.read_replies(wd),
+                                         review.outputs_changed(wd, rv.get("head_sha", "")))
     if problems:
         return needs_human(step, "Exit validators failed:\n- " + "\n- ".join(problems[:30]))
 
@@ -300,19 +362,26 @@ def finish(step: Step, open_pr: bool = True) -> dict:
         step.audit("committed", step="finish", result=branch)
         return {"outcome": "committed", "branch": branch, "cost": cost}
 
-    run_git(wd, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", auth=True)
-    repos = step.cfg.get("repos") or {}
-    repo = repos.get("code") if step.role == "dev" else repos.get("specs")
+    head = run_git(wd, "rev-parse", "HEAD").strip()
+    if not rv or head != rv.get("head_sha"):
+        run_git(wd, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", auth=True)
+    repo = pr_repo(step)
     a = adapter(step.cfg)
     pbi_file = wd / ".harness" / "pbi.json"
     title_item = json.loads(pbi_file.read_text()).get("title", "") if pbi_file.is_file() else ""
     t = f" {step.task}" if step.task else ""
     title = f"{step.label()}{t}: {title_item} (#{step.pbi})"[:120]
-    url = a.open_pr(repo, branch, base, title, pr_desc.read_text(encoding="utf-8"))  # updates an open PR
+    if pr_desc.is_file():
+        url = a.open_pr(repo, branch, base, title, pr_desc.read_text(encoding="utf-8"))  # updates an open PR
+    else:
+        url = rv.get("url", "")
+    if rv:
+        post_replies(step, a, rv, head)
     if not step.pr_number:
         a.link(step.pbi, url, kind=f"{step.role} PR")
     _set_status(step.cfg, step.pbi, "in_review", step.label())
-    step.audit("pr_opened", step="finish", pr_url=url, result="in_review", repo=repo)
-    gh_output("outcome", "pr_opened")
+    outcome = "replied" if rv else "pr_opened"
+    step.audit(outcome, step="finish", pr_url=url, result="in_review", repo=repo)
+    gh_output("outcome", outcome)
     gh_output("pr_url", url)
-    return {"outcome": "pr_opened", "branch": branch, "pr_url": url, "cost": cost}
+    return {"outcome": outcome, "branch": branch, "pr_url": url, "cost": cost}

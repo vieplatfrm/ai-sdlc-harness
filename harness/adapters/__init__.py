@@ -32,6 +32,16 @@ class PbiAdapter(ABC):
     def set_label(self, item_id, label: str, on: bool = True) -> None:  # optional
         raise NotImplementedError
 
+    # PR discussion (harness.review): read the review, reply in a thread, comment on the PR.
+    def pr_review_data(self, repo: str, pr) -> dict:  # optional
+        raise NotImplementedError
+
+    def reply_thread(self, repo: str, pr, comment_id, body: str) -> str:  # optional
+        raise NotImplementedError
+
+    def comment_pr(self, repo: str, pr, body: str) -> str:  # optional
+        raise NotImplementedError
+
 
 class NotBuiltYet(PbiAdapter):
     """Placeholder for adapters planned in phase 6."""
@@ -42,7 +52,8 @@ class NotBuiltYet(PbiAdapter):
     def _no(self, *_a, **_k):
         raise NotImplementedError(f"the '{self.name}' adapter is planned for phase 6")
 
-    get_item = comment = set_status = open_pr = link = _no  # type: ignore[assignment]
+    get_item = comment = set_status = open_pr = link = _no
+    pr_review_data = reply_thread = comment_pr = _no  # type: ignore[assignment]
 
 
 def get_adapter(cfg: dict, github=None) -> PbiAdapter:

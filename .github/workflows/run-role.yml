@@ -193,7 +193,7 @@ jobs:
           name: audit-gate-${{ env.RUN_ID }}
           path: ${{ runner.temp }}/audit/
 
-      - name: Prepare (branch, PBI, review comments, status)
+      - name: Prepare (branch, PBI, open review items, status)
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
         run: python "$HARNESS_HOME/harness/runner.py" prepare
@@ -214,7 +214,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: python "$HARNESS_HOME/harness/runner.py" agent
 
-      - name: Finish (final exit gate, commit, push, PR, status)
+      - name: Finish (final exit gate, commit, push, PR or review replies, status)
         id: finish
         if: always() && steps.cfg.outcome == 'success'
         env:
