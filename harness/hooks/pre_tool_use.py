@@ -40,6 +40,15 @@ SECRET_CMD_RE = re.compile(
     re.I)
 NETWORK_CMDS = {"curl", "wget", "nc", "ncat", "telnet", "ssh", "scp", "sftp", "rsync", "ftp", "http", "https"}
 URL_RE = re.compile(r"\b(?:https?|wss?|ftp)://[^\s'\"<>]+")
+# A heredoc fed to cat or tee is only text written to a file (a PR description with a link). Its
+# body is not scanned for URLs. A heredoc fed to anything else (python3 -, sh) can run code: scanned (G31).
+TEXT_HEREDOC_RE = re.compile(
+    r"(?P<head>\b(?:cat|tee)\b[^\n]*?<<-?[ \t]*(?P<q>['\"]?)(?P<tag>\w+)(?P=q)[^\n]*\n)"
+    r"(?P<body>.*?)^[ \t]*(?P=tag)[ \t]*$", re.M | re.S)
+
+
+def strip_text_heredocs(cmd: str) -> str:
+    return TEXT_HEREDOC_RE.sub(lambda m: m.group("head") + m.group("tag"), cmd)
 
 
 def deny(reason: str) -> None:
@@ -234,7 +243,7 @@ def check_bash(cmd: str, run: common.Run, cfg: dict) -> str | None:
                 return f"network access to {', '.join(map(str, hosts)) or 'unknown host'} is blocked. " \
                        f"Allowed: {', '.join(allow) or 'none'}"
     if run.governed:
-        for u in URL_RE.findall(cmd):
+        for u in URL_RE.findall(strip_text_heredocs(cmd)):
             h = urlparse(u).hostname
             if h and not host_allowed(h, allow) and h not in ("localhost", "127.0.0.1"):
                 return f"network access to {h} is blocked. Allowed: {', '.join(allow) or 'none'}"
