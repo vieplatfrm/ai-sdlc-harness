@@ -159,6 +159,14 @@ pushes, secret reads and audit-folder access. Use `harness run` for a role step:
 1. Create the GitHub App with the permissions in section 5.1. Install it on the issue, specs, code **and harness**
    repos (the workflows clone the harness with it).
 2. Add org secrets `HARNESS_APP_ID`, `HARNESS_APP_PRIVATE_KEY`, `ANTHROPIC_API_KEY`.
+   Set the private keys from the `.pem` file, not by pasting into the web form. A pasted key often loses its
+   line breaks, and every run then stops with `Invalid keyData`:
+   ```
+   gh secret set HARNESS_APP_PRIVATE_KEY --org <org> --visibility selected --repos <specs>,<code> < harness-app.pem
+   gh secret set HARNESS_AUDIT_APP_PRIVATE_KEY --org <org> --visibility selected --repos <specs> < audit-app.pem
+   ```
+   `doctor` sees only the secret names. When a key is wrong, the workflow step after the App token says which
+   secret to set again.
 3. Rulesets on `main`, `develop`, `release/*`, `hotfix/*`: PR, human approval, green checks. The App is not a bypass actor.
 4. Add the Project Status options from `pbi.github.project.status_map`.
 5. Create the audit repo and the `harness-audit` App (Contents: write on that repo only). Add

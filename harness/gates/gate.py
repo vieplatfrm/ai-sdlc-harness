@@ -178,8 +178,10 @@ def cmd_next(args) -> int:
 def cmd_ci(args) -> int:
     """CI on every PR (section 9): run all validators again. Stops what got past the hooks."""
     cfg = _load(args)
-    repo = Path(args.repo).resolve()
-    changed = [f for f in gitutil.git(repo, "diff", "--name-only", f"{args.base}...{args.head}").splitlines() if f]
+    repo = Path(args.repo).resolve()  # the specs repo: config and specs
+    # A code PR: the diff, commits, lint and tests are in the code repo (G33)
+    code = Path(args.code_repo).resolve() if args.kind == "code" and args.code_repo else repo
+    changed = [f for f in gitutil.git(code, "diff", "--name-only", f"{args.base}...{args.head}").splitlines() if f]
     branch = args.branch or ""
     reports: list[ops.OutputReport] = []
     failed = False
@@ -215,9 +217,9 @@ def cmd_ci(args) -> int:
         m = ops.FEATURE_BRANCH_RE.fullmatch(branch)
         if m:
             reports += ops.exit_gate(cfg, "dev", m.group("pbi"), repo, task=m.group("task"),
-                                     code_repo=repo, base=args.base, head=args.head)
+                                     code_repo=code, base=args.base, head=args.head)
         else:
-            ctx = v.Context(cfg=cfg, repo_dir=repo, code_repo=repo)
+            ctx = v.Context(cfg=cfg, repo_dir=code, code_repo=code)
             reports.append(ops.OutputReport("code:lint+tests", v.run(["lint", "tests"], ctx)))
 
     harness_branch = ops.SPEC_BRANCH_RE.fullmatch(branch) or ops.FEATURE_BRANCH_RE.fullmatch(branch)
@@ -326,6 +328,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--branch", help="PR head branch (spec/<pbi>/<role> or feature/<pbi>-<task>)")
     sp.add_argument("--event", default="pull_request", choices=["pull_request", "push"])
     sp.add_argument("--pr-body-file")
+    sp.add_argument("--code-repo", help="code repo folder (--kind code); --repo is then the specs repo")
     sp.set_defaults(fn=cmd_ci)
 
     sp = common(sub.add_parser("config-check", help="check harness.yaml + overrides"), role=False, pbi=False)
