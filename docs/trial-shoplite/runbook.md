@@ -17,20 +17,30 @@ actually used.
 | 2 | Shopping cart | Several tasks, E7 joins, stale propagation |
 | 3 | Checkout (mock payment) | STRIDE/ASVS, ADRs, open questions, CI rework |
 
-## Local loop (one role)
+## Check the GitHub setup (`doctor`)
+`gate.py doctor` reads the config the way the harness does in that repo: `harness/harness.yaml`, then
+`harness-overrides.yaml` in the **current folder**, then `.env`. So run it from inside the specs repo clone.
+It uses `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`.
 ```bash
-export HARNESS_HOME=~/repos/ai-sdlc-harness
-cd shoplite-specs && git switch -c spec/<pbi>/<role> main
-python $HARNESS_HOME/harness/gates/gate.py entry --role <role> --pbi <pbi>
-HARNESS_ROLE=<role> HARNESS_PBI=<pbi> HARNESS_SPECS_DIR=$PWD \
-  claude --plugin-dir $HARNESS_HOME --agent sdlc-harness:<role>
-# dev / qe2 also: HARNESS_CODE_DIR=../shoplite-code HARNESS_TASK=T01
-python $HARNESS_HOME/harness/gates/gate.py exit --role <role> --pbi <pbi>
-python $HARNESS_HOME/harness/gates/gate.py stamp --help    # then stamp the outputs
-python $HARNESS_HOME/harness/gates/gate.py pr --help       # check .harness/pr-description.md
-# push, open the PR, review, answer Open Questions, merge
-python $HARNESS_HOME/harness/gates/gate.py next --help
+gh auth refresh -s project                 # once: Projects (v2) need this scope
+cd ~/repos/ai-sdlc-spec && git pull
+python ~/repos/ai-sdlc-harness/harness/gates/gate.py doctor
 ```
+Every line must be PASS. Exit code 0 = ready.
+
+## Local loop (one role)
+Install once: `pip install -e ~/repos/ai-sdlc-harness` (gives `harness`). Then, from `~/repos/ai-sdlc-spec`:
+```bash
+harness next --pbi 1                        # which role can run now
+harness run  --role <role> --pbi 1          # gate → prepare → agent → finish: one PR
+# review the PR on GitHub, answer the Open Questions, merge
+harness status --pbi 1                      # check, then the next role
+```
+- To watch the agent work: add `--interactive`. To keep it local: add `--no-pr`.
+- Dev runs per task: `harness run --role dev --pbi 1 --task T-01` (the code repo is found at `../ai-sdlc-code1`).
+- Changes requested on a PR: `harness run --role <role> --pbi 1 --pr-number <n>`.
+- Stage by stage: `harness gate|prepare|agent|finish --role <role> --pbi 1`.
+- Every run: `~/.harness/audit/<run_id>/`. The run summary prints the folder and the hash chain result.
 Role order: `po → ba → sa → tl → qe1 → dev (per task) → qe2`.
 
 ## Per-role notes

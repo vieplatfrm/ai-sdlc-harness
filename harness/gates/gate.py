@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -28,17 +27,12 @@ from harness import config as hc  # noqa: E402
 from harness import gitutil  # noqa: E402
 from harness import validators as v  # noqa: E402
 from harness.gates import ops  # noqa: E402
-from harness.gates.context import FAIL, PASS, SKIPPED, GateContext  # noqa: E402
 
 EXIT_OK, EXIT_NOT_READY, EXIT_USAGE = 0, 1, 2
 
 
 class UsageError(Exception):
     pass
-
-
-def _now() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _load(args) -> dict:
@@ -67,62 +61,13 @@ def _github(args):
 # ---------------------------------------------------------------- entry
 
 def cmd_entry(args) -> int:
-    from harness.gates.checks import ALL
-
     cfg = _load(args)
-    gh = _github(args)
-    offline = args.offline or gh is None
-    ctx = GateContext(cfg=cfg, role=args.role, pbi=str(args.pbi), repo=Path(args.repo).resolve(),
-                      ref=_ref(args, cfg), task=args.task,
-                      code_repo=Path(args.code_repo).resolve() if args.code_repo else None,
-                      offline=offline, github=gh)
-    results = []
-    for check in ALL:
-        try:
-            results.append(check.run(ctx))
-        except Exception as exc:  # a crashed check is a failed check, never a pass
-            from harness.gates.context import CheckResult
-            results.append(CheckResult(check.ID, check.NAME, FAIL, f"check crashed: {exc}"))
-
-    if results[0].status == FAIL:  # E1: the file checks had nothing to read
-        for r in results[1:]:
-            if r.id in ("E2", "E4", "E5", "E6") and r.status == PASS and r.applicable:
-                r.status, r.detail = SKIPPED, "not checked: inputs missing (E1)"
-
-    failed = [r for r in results if r.status == FAIL]
-    skipped = [r for r in results if r.status == SKIPPED]
-    result = "NOT READY" if failed else ("PASS (partial)" if skipped else "READY")
-    report = {
-        "role": args.role, "pbi": str(args.pbi), "task": args.task, "ref": ctx.ref,
-        "result": result, "ready": not failed, "partial": bool(skipped) and not failed,
-        "offline": offline, "stuck": any(r.stuck for r in failed),
-        "harness_version": cfg.get("harness_version"), "timestamp": _now(),
-        "source": "ci" if os.environ.get("GITHUB_ACTIONS") else "local",
-        "checks": [r.as_dict() for r in results],
-    }
+    report = ops.entry_gate(cfg, args.role, args.pbi, Path(args.repo), _ref(args, cfg), task=args.task,
+                            code_repo=args.code_repo, offline=args.offline, github=_github(args))
     if args.audit_dir:
-        _audit_gate(Path(args.audit_dir), report)
-    if args.json:
-        print(json.dumps(report, indent=2))
-    else:
-        title = f"Entry gate: role={args.role} pbi={args.pbi}" + (f" task={args.task}" if args.task else "")
-        print(f"{title:<50}result: {result}")
-        for r in results:
-            detail = f"  {r.detail}" if r.detail and r.applicable else (f"  ({r.detail})" if r.detail else "")
-            print(f"{r.id} {r.name:<22} {r.status:<7}{detail}")
-    return EXIT_NOT_READY if failed else EXIT_OK
-
-
-def _audit_gate(audit_dir: Path, report: dict) -> None:
-    from harness.audit import log as alog
-    audit_dir.mkdir(parents=True, exist_ok=True)
-    (audit_dir / "gate.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    alog.append(audit_dir, {
-        "event": "entry_passed" if report["ready"] else "entry_blocked",
-        "role": report["role"], "pbi_id": report["pbi"], "step": "entry_gate",
-        "result": report["result"],
-        "failed": [c["id"] for c in report["checks"] if c["status"] == FAIL],
-    })
+        ops.audit_gate(Path(args.audit_dir), report)
+    print(json.dumps(report, indent=2) if args.json else ops.format_gate(report))
+    return EXIT_OK if report["ready"] else EXIT_NOT_READY
 
 
 # ---------------------------------------------------------------- exit

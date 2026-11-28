@@ -24,7 +24,9 @@ each arrow = human merge ─▶ entry gate (E1–E8) ─▶ role agent ─▶ ex
 | `harness/templates/`, `harness/instructions/` | Artifact templates and the instruction catalog (section 7) |
 | `harness/adapters/` | PBI adapter contract + GitHub adapter (`pbi.py` CLI) |
 | `harness/audit/` | Audit log with hash chain, `publish.py`, append-only check |
-| `harness/ci/steps.py` | Workflow steps: `config`, `route`, `waiting`, `prepare`, `prompt`, `finish` |
+| `harness/runner.py` | Step runner (`harness` CLI): `run`, `gate`, `prepare`, `agent`, `finish`, `status`, `next` |
+| `harness/runner_stages.py` | The stages of one step. The runner and CI both call them |
+| `harness/ci/steps.py` | CI only: `config`, `route` (+ v1.1.0 aliases) |
 | `.github/workflows/` | Reusable `run-role.yml` and `validate.yml`; `ci.yml` for this repo |
 | `examples/` | Files to copy into the specs, code and audit repos |
 
@@ -51,17 +53,58 @@ highest first: the environment, `<repo>/.env`, `harness/.env`. Copy `harness/.en
 runs. In consumer repos, literal values in `harness-overrides.yaml` replace the variables before they are resolved.
 An undefined variable stops the load with exit code 2.
 
-To use the agents and hooks in Claude Code on your machine:
+### Run a role step: `harness`
+
+One command runs one role step for one PBI, the same stages CI runs (`run-role.yml` calls them too):
+
+```
+harness run --role po --pbi 1
+  gate ──────▶ prepare ─────────▶ agent ─────────────▶ finish
+  E1–E8        spec/<pbi>/<role>   claude -p, the role   stamp, exit gate, commit,
+  waiting if   branch, PBI,        agent, hooks on,      scope check, push, PR,
+  not ready    status in progress  live log              status in review
+```
 
 ```bash
-export HARNESS_HOME=/path/to/ai-sdlc-harness
-claude --plugin-dir "$HARNESS_HOME"                       # hooks log to ~/.harness/audit/<run_id>/
-HARNESS_ROLE=ba HARNESS_PBI=123 HARNESS_SPECS_DIR=$PWD \
-  claude --plugin-dir "$HARNESS_HOME" --agent sdlc-harness:ba   # governed run: path guard, Stop validators
+pip install -e /path/to/ai-sdlc-harness          # gives the `harness` command (or: python harness/runner.py)
+cd /path/to/specs-repo                            # run from the specs repo
+harness next   --pbi 1                            # which roles can run now
+harness run    --role po --pbi 1                  # one step, end to end, PR opened
+harness run    --role po --pbi 1 --no-pr          # stop after the local commit
+harness run    --role po --pbi 1 --interactive    # watch and step in: a Claude session with the prompt sent
+harness run    --role dev --pbi 1 --task T-01 --code-dir ../code-repo
+harness run    --role ba --pbi 1 --pr-number 7    # rework after "changes requested" on PR #7
+harness status --pbi 1                            # artifact, status, PR and gate for every role
+```
+
+Run the stages one by one to see each part. Without `--run-id`, a stage continues the latest unfinished run of
+that role and PBI:
+
+```bash
+harness gate    --role po --pbi 1                 # starts a run, prints its id
+harness prepare --role po --pbi 1
+harness agent   --role po --pbi 1 [--interactive]
+harness finish  --role po --pbi 1 [--no-pr]
+```
+
+- One run is one audit folder: `~/.harness/audit/<run_id>/` (`runner.json`, `gate.json`, `events.jsonl`,
+  `claude-output.jsonl`). The hooks write into the same folder. The summary checks the hash chain.
+- GitHub access uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`. The agent never gets a token (P4).
+- The headless agent runs with `--permission-mode bypassPermissions`, as in CI. The hooks still block writes
+  outside the role's outputs, `gh`, push, merge and secret reads.
+- `prepare` stops if the work tree has uncommitted changes.
+
+Exit codes: `0` done, `1` not ready or needs a human, `2` usage or setup error.
+
+### Claude Code without the runner
+
+```bash
+claude --plugin-dir "$HARNESS_HOME"               # human session: hooks log and block merges, pushes, secrets
 ```
 
 Without `HARNESS_ROLE` (a human session), the hooks only log and block merges, force pushes, protected-branch
-pushes, secret reads and audit-folder access.
+pushes, secret reads and audit-folder access. Use `harness run` for a role step: a bare
+`claude --agent sdlc-harness:<role>` has no prompt and no run context.
 
 ## Set up an organization (plan section 5.1)
 
