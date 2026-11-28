@@ -1,6 +1,9 @@
 # Reusable workflow: run one harness role for one PBI (plan section 5, "How one step runs in CI").
 #
-#   gate ──▶ run (agent) ──▶ audit-publish (always)
+#   gate ──▶ run (prepare, agent, finish) ──▶ audit-publish (always)
+#
+# Each step calls harness/runner.py, the same stages a person runs locally with `harness run`.
+# The run context (runner.json) travels between jobs in the audit artifact.
 #
 # The agent step gets no GitHub token (P4). Checkouts do not keep credentials,
 # so the agent cannot push. The `finish` step commits, pushes and opens the PR.
@@ -95,7 +98,7 @@ jobs:
 
       - run: pip install --quiet pyyaml
 
-      - name: Entry gate (E1-E8)
+      - name: Entry gate (E1-E8); waiting label and status when not ready
         id: gate
         working-directory: specs
         env:
@@ -104,20 +107,11 @@ jobs:
           set +e
           task_arg=()
           if [ -n "${{ inputs.task }}" ]; then task_arg=(--task "${{ inputs.task }}"); fi
-          python "$HARNESS_HOME/harness/gates/gate.py" entry --role "${{ inputs.role }}" --pbi "${{ inputs.pbi }}" \
-            "${task_arg[@]}" --json --audit-dir "$HARNESS_AUDIT_DIR" > "$RUNNER_TEMP/gate.json"
+          python "$HARNESS_HOME/harness/runner.py" gate --role "${{ inputs.role }}" --pbi "${{ inputs.pbi }}" \
+            "${task_arg[@]}" --pr-number "${{ inputs.pr_number }}" --json
           code=$?
           set -e
-          cat "$RUNNER_TEMP/gate.json"
-          if [ "$code" -eq 0 ]; then echo "ready=true" >> "$GITHUB_OUTPUT"; else echo "ready=false" >> "$GITHUB_OUTPUT"; fi
           [ "$code" -le 1 ]
-
-      - name: Wait (inputs not ready)
-        if: steps.gate.outputs.ready == 'false'
-        working-directory: specs
-        env:
-          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
-        run: python "$HARNESS_HOME/harness/ci/steps.py" waiting --gate "$RUNNER_TEMP/gate.json"
 
       - name: Keep the gate record
         if: always()
@@ -202,9 +196,7 @@ jobs:
       - name: Prepare (branch, PBI, review comments, status)
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
-        run: |
-          python "$HARNESS_HOME/harness/ci/steps.py" prepare --role "${{ inputs.role }}" --pbi "${{ inputs.pbi }}" \
-            --task "${{ inputs.task }}" --pr-number "${{ inputs.pr_number }}"
+        run: python "$HARNESS_HOME/harness/runner.py" prepare
 
       - name: Toolchain
         if: inputs.setup_command != ''
@@ -217,34 +209,17 @@ jobs:
       - name: Install Claude Code
         run: npm install --global --silent @anthropic-ai/claude-code
 
-      - name: Run the role agent
-        working-directory: ${{ steps.cfg.outputs.work }}
+      - name: Run the role agent (no GitHub token in this step, P4)
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          HARNESS_ROLE: ${{ inputs.role }}
-          HARNESS_PBI: ${{ inputs.pbi }}
-          HARNESS_TASK: ${{ inputs.task }}
-          HARNESS_RUN_ID: ${{ env.RUN_ID }}
-          HARNESS_BASE: origin/${{ steps.cfg.outputs.code_branch }}
-        run: |
-          prompt="$(python "$HARNESS_HOME/harness/ci/steps.py" prompt --role "$HARNESS_ROLE" --pbi "$HARNESS_PBI" \
-            --task "$HARNESS_TASK" --pr-number "${{ inputs.pr_number }}")"
-          claude -p "$prompt" \
-            --plugin-dir "$HARNESS_HOME" \
-            --agent "sdlc-harness:$HARNESS_ROLE" \
-            --model "${{ steps.cfg.outputs.model }}" \
-            --permission-mode bypassPermissions \
-            --output-format stream-json --verbose \
-            > "$HARNESS_AUDIT_DIR/claude-output.jsonl"
+        run: python "$HARNESS_HOME/harness/runner.py" agent
 
       - name: Finish (final exit gate, commit, push, PR, status)
         id: finish
         if: always() && steps.cfg.outcome == 'success'
         env:
           GITHUB_TOKEN: ${{ steps.app.outputs.token }}
-        run: |
-          python "$HARNESS_HOME/harness/ci/steps.py" finish --role "${{ inputs.role }}" --pbi "${{ inputs.pbi }}" \
-            --task "${{ inputs.task }}" --pr-number "${{ inputs.pr_number }}"
+        run: python "$HARNESS_HOME/harness/runner.py" finish
 
       - name: Keep the run record
         if: always()

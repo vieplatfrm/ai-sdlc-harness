@@ -198,3 +198,71 @@ def scope(cfg: dict, role: str, pbi, repo: Path, base: str, head: str = "HEAD",
         if not hc.allowed_write(cfg, role, f, pbi, task):
             bad.append(f)
     return bad
+
+
+# ---------------------------------------------------------------- entry gate (E1–E8)
+
+def entry_gate(cfg: dict, role: str, pbi, repo: Path, ref: str, task=None,
+               code_repo: Path | None = None, offline: bool = False, github=None) -> dict:
+    """Run E1–E8 and return the report. `gate.py entry` and the runner both call this."""
+    import datetime as dt
+    import os
+
+    from harness.gates.checks import ALL
+    from harness.gates.context import FAIL, PASS, SKIPPED, CheckResult, GateContext
+
+    offline = offline or github is None
+    ctx = GateContext(cfg=cfg, role=role, pbi=str(pbi), repo=Path(repo).resolve(), ref=ref, task=task,
+                      code_repo=Path(code_repo).resolve() if code_repo else None,
+                      offline=offline, github=github)
+    results = []
+    for check in ALL:
+        try:
+            results.append(check.run(ctx))
+        except Exception as exc:  # a crashed check is a failed check, never a pass
+            results.append(CheckResult(check.ID, check.NAME, FAIL, f"check crashed: {exc}"))
+
+    if results[0].status == FAIL:  # E1: the file checks had nothing to read
+        for r in results[1:]:
+            if r.id in ("E2", "E4", "E5", "E6") and r.status == PASS and r.applicable:
+                r.status, r.detail = SKIPPED, "not checked: inputs missing (E1)"
+
+    failed = [r for r in results if r.status == FAIL]
+    skipped = [r for r in results if r.status == SKIPPED]
+    return {
+        "role": role, "pbi": str(pbi), "task": task, "ref": ctx.ref,
+        "result": "NOT READY" if failed else ("PASS (partial)" if skipped else "READY"),
+        "ready": not failed, "partial": bool(skipped) and not failed,
+        "offline": offline, "stuck": any(r.stuck for r in failed),
+        "harness_version": cfg.get("harness_version"),
+        "timestamp": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "source": "ci" if os.environ.get("GITHUB_ACTIONS") else "local",
+        "checks": [r.as_dict() for r in results],
+    }
+
+
+def audit_gate(audit_dir: Path, report: dict) -> None:
+    """Write gate.json and one audit event into the run folder."""
+    import json
+
+    from harness.audit import log as alog
+    audit_dir = Path(audit_dir)
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    (audit_dir / "gate.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    alog.append(audit_dir, {
+        "event": "entry_passed" if report["ready"] else "entry_blocked",
+        "role": report["role"], "pbi_id": report["pbi"], "step": "entry_gate",
+        "result": report["result"],
+        "failed": [c["id"] for c in report["checks"] if c["status"] == "FAIL"],
+    })
+
+
+def format_gate(report: dict) -> str:
+    title = f"Entry gate: role={report['role']} pbi={report['pbi']}" + \
+        (f" task={report['task']}" if report.get("task") else "")
+    lines = [f"{title:<50}result: {report['result']}"]
+    for c in report["checks"]:
+        d = c["detail"]
+        detail = f"  {d}" if d and c["applicable"] else (f"  ({d})" if d else "")
+        lines.append(f"{c['id']} {c['name']:<22} {c['status']:<7}{detail}")
+    return "\n".join(lines)

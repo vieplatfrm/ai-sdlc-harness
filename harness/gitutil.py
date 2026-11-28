@@ -38,6 +38,15 @@ def resolve_ref(repo: str | Path, ref: str) -> str:
     raise GitError(f"ref '{ref}' not found")
 
 
+def merged_ref(repo: str | Path, branch: str) -> str:
+    """The merged state of a branch: origin/<branch> if it exists, else the local branch.
+    A local clone can be behind GitHub; in CI the two are the same commit."""
+    for cand in (f"origin/{branch}", branch):
+        if git(repo, "rev-parse", "--verify", "--quiet", cand, check=False).strip():
+            return cand
+    raise GitError(f"ref '{branch}' not found")
+
+
 def exists(repo: str | Path, ref: str, path: str) -> bool:
     return blob_sha(repo, ref, path) is not None
 

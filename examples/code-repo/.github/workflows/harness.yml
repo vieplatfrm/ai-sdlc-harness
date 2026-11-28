@@ -20,11 +20,11 @@ permissions:
 jobs:
   validate:
     if: github.event_name == 'push' || github.event.action != 'closed'
-    uses: <org>/ai-sdlc-harness/.github/workflows/validate.yml@v1.1.0
+    uses: <org>/ai-sdlc-harness/.github/workflows/validate.yml@v1.2.0
     with:
       kind: code
       harness_repo: <org>/ai-sdlc-harness
-      harness_ref: v1.1.0
+      harness_ref: v1.2.0
       setup_command: ""            # for example: dotnet restore && npm ci
     secrets: inherit
 
