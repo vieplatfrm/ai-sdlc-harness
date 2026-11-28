@@ -1,0 +1,339 @@
+# Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
+# Merge rule: maps merge key by key, lists and scalars are replaced.
+harness_version: 1.1.0
+template_version: 1.1.0
+
+pbi:
+  adapter: github                    # github | jira | azuredevops
+  github:
+    owner: $GITHUB_ORG
+    issue_repo: $GITHUB_ORG/$REPO_PBI
+    trigger_label: ready             # adding this label starts the PO step
+    labels:
+      waiting: harness:waiting
+      needs_human: needs-human
+      stale: harness:stale
+    project:
+      owner_type: organization       # GitHub Apps cannot reach user-owned Projects
+      number: 7                      # from the URL: /orgs/$GITHUB_ORG/projects/7
+      status_field: Status
+      status_map:                    # harness state: your Status option name
+        ready: Ready
+        in_progress: In progress
+        waiting: Waiting
+        needs_human: Needs human
+        in_review: In review
+        done: Done
+      step_field: Harness step       # optional single-select field: PO, BA, SA, ...
+
+repos:
+  specs: $GITHUB_ORG/$REPO_SPEC
+  code: $GITHUB_ORG/$REPO_CODE
+  specs_default_branch: main
+  code_default_branch: develop
+
+auth:
+  github:
+    type: app                        # app | pat (D27)
+    app_id_secret: HARNESS_APP_ID
+    private_key_secret: HARNESS_APP_PRIVATE_KEY
+
+runner:
+  type: github-actions               # Claude Code headless mode
+  trigger: on-merge
+  retry_limit: 3
+  stuck_hours: 24                    # E3 / E5 failure older than this: needs-human
+  run_name: "harness pbi-{pbi}-{role}"   # also the concurrency group (E8)
+
+models:
+  default: standard
+  solution_architect: strong
+  map:
+    standard: claude-sonnet-5-5
+    strong: claude-opus-5-5
+
+review:
+  human_merge: every-step
+
+network:
+  allow:                             # hosts the agent may reach (P4)
+    - api.anthropic.com
+  allow_during_render:
+    - esm.sh
+
+roles:
+  po:
+    label: PO
+    model: standard
+    inputs:
+      - pbi
+    outputs:
+      - path: specs/{pbi}/product.md
+        template: product
+        validators:
+          - frontmatter
+          - template
+          - ste
+          - budget
+          - questions
+
+  ba:
+    label: BA
+    model: standard
+    inputs:
+      - product.md
+    outputs:
+      - path: specs/{pbi}/requirements.md
+        template: requirements
+        validators:
+          - frontmatter
+          - template
+          - ste
+          - budget
+          - questions
+          - gherkin
+          - iso29148
+          - iso25010
+          - diagrams
+      - path: specs/{pbi}/diagrams/ba-*
+        kind: diagram
+        optional: true
+
+  sa:
+    label: SA
+    model: strong
+    inputs:
+      - requirements.md
+    entry_trace:
+      - id: REQ
+        defined_in: requirements.md
+        must_appear_in: requirements.md
+        tagged: true                 # every REQ has an @REQ-nn scenario
+    outputs:
+      - path: specs/{pbi}/solution.md
+        template: solution-4plus1
+        validators:
+          - frontmatter
+          - template
+          - ste
+          - budget
+          - questions
+          - views
+          - asvs
+          - diagrams
+      - path: specs/{pbi}/adr/*.md
+        template: adr-madr
+        optional: true
+        validators:
+          - template
+      - path: specs/{pbi}/diagrams/sa-*
+        kind: diagram
+        optional: true
+
+  tl:
+    label: TL
+    model: standard
+    inputs:
+      - solution.md
+    outputs:
+      - path: specs/{pbi}/plan.md
+        template: plan
+        validators:
+          - frontmatter
+          - template
+          - ste
+          - budget
+          - questions
+          - trace
+
+  qe1:
+    label: QE-1
+    model: standard
+    inputs:
+      - requirements.md
+      - solution.md
+      - plan.md
+    entry_trace:
+      - id: REQ
+        defined_in: requirements.md
+        must_appear_in: requirements.md
+        tagged: true
+      - id: REQ
+        defined_in: requirements.md
+        must_appear_in: plan.md
+    outputs:
+      - path: specs/{pbi}/test-spec.md
+        template: test-spec
+        validators:
+          - frontmatter
+          - template
+          - ste
+          - budget
+          - trace
+
+  dev:
+    label: Dev
+    model: standard
+    per: task
+    inputs:
+      - plan.md
+      - test-spec.md
+    entry_trace:
+      - id: REQ
+        defined_in: requirements.md
+        must_appear_in: test-spec.md
+    outputs:
+      - repo: code
+        branch: feature/{pbi}-{task}
+        paths:
+          - src/**
+          - tests/**
+        validators:
+          - commits
+          - lint
+          - tests
+      - repo: code
+        path: docs/dev-notes/{pbi}-{task}.md
+        template: dev-notes
+        validators:
+          - template
+          - trace
+
+  qe2:
+    label: QE-2
+    model: standard
+    inputs:
+      - test-spec.md
+      - code_prs: all-tasks-of(plan.md)
+    outputs:
+      - path: specs/{pbi}/quality-report.md
+        template: quality-report
+        validators:
+          - frontmatter
+          - template
+          - ste
+          - budget
+          - trace
+
+# Rules for the `trace` validator (P13).
+trace:
+  rules:
+    plan:
+      defines: T
+      must_reference:
+        - REQ
+    test-spec:
+      defines: TC
+      must_reference:
+        - REQ
+    quality-report:
+      covers_all_of:
+        id: REQ
+        defined_in: requirements.md
+    dev-notes:
+      must_reference:
+        - T
+
+budgets:                             # P5. Over budget: see D24
+  enforcement: warn                  # warn | fail
+  fail_from: 2026-12-12              # D24 B: warning for 2 weeks, then fail
+  sentence_words:
+    procedure: 20
+    description: 25
+  summary_lines: 3
+  section_lines: 15                  # a template can set its own per section
+  question_lines: 12
+  review_reply_lines: 5
+  commit_subject_chars: 72
+  pr_description:
+    lines: 40
+    bottom_line_lines: 3
+    max_file_paths: 5
+  artifact_lines:
+    product: 80
+    requirements: 200
+    solution-4plus1: 250
+    plan: 120
+    test-spec: 200
+    quality-report: 120
+
+instructions:
+  language: ste100
+  pr_description: bluf-intent        # bluf-intent | google-cl | sbar
+  product:
+    stories: user-story
+    ready: dor
+    check: invest
+  requirements:
+    format: gherkin
+    quality: iso29148
+    nfr_model: iso25010
+  solution_design:
+    views: 4plus1
+    decisions: madr
+  security:
+    threat_model: stride
+    controls: asvs-5.0.0
+    level: L1
+  diagrams:
+    notation: excalidraw             # excalidraw | diagram-design
+    per_view:                        # empty = notation for every view
+      # process: diagram-design
+    render:
+      - svg
+    fonts: system
+  planning:
+    dod: true
+    one_task_per_pr: true
+  testing:
+    model: pyramid
+    bdd:
+      csharp: reqnroll
+      javascript: cucumber-js
+  commits:
+    style: conventional
+    max_lines: 300
+    max_files: 10
+  coding:
+    - csharp
+    - javascript
+  branching: gitflow
+
+# Commands for the code validators (lint, tests) and the PostToolUse formatter.
+# The code repo sets these in harness-overrides.yaml.
+commands:
+  lint:
+    - dotnet format --verify-no-changes
+    - npx eslint .
+    - npx prettier --check .
+  tests:
+    - dotnet test
+    - npm test
+  format_on_edit:
+    ".cs": dotnet format --include {file}
+    ".js": npx prettier --write {file}
+    ".ts": npx prettier --write {file}
+
+templates:
+  source: harness                    # the code repo can override
+
+audit:                               # section 11.1
+  sink: git-repo                     # git-repo | s3 | azure-blob (D28)
+  git_repo:
+    repo: $GITHUB_ORG/$REPO_AUDIT
+    branch: main
+    app_id_secret: HARNESS_AUDIT_APP_ID
+    private_key_secret: HARNESS_AUDIT_APP_PRIVATE_KEY
+  layout: runs/{yyyy}/{mm}/{dd}/pbi-{pbi}/{run_id}/
+  hash_chain: true
+  redact:
+    - github_token
+    - private_key
+    - env_values
+  transcript:
+    keep: true
+    compress: gzip
+  local:
+    path: ~/.harness/audit/
+    upload: false
+  retention_days: 0                  # 0 = keep forever (D29)

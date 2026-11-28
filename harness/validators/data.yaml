@@ -1,0 +1,101 @@
+# Word lists for the deterministic language checks.
+# Change these lists here. Do not put them in prompts (P6, P8).
+
+ste:
+  # Words that are not approved in ASD-STE100, with the approved word to use.
+  banned:
+    utilize: use
+    utilise: use
+    leverage: use
+    facilitate: help
+    commence: start
+    terminate: stop
+    initiate: start
+    prior to: before
+    subsequent to: after
+    in order to: to
+    approximately: about
+    numerous: many
+    sufficient: enough
+    endeavor: try
+    ascertain: find
+    demonstrate: show
+    obtain: get
+    regarding: about
+    via: through
+    e.g.: for example
+    i.e.: that is
+    etc.: (list all items)
+    and/or: (write "A, B, or both")
+    should be noted: (delete)
+    it is important to: (delete)
+
+iso29148:
+  # Vague words that make a requirement not verifiable.
+  vague:
+    - fast
+    - quick
+    - quickly
+    - easy
+    - easily
+    - user-friendly
+    - user friendly
+    - simple
+    - efficient
+    - flexible
+    - robust
+    - adequate
+    - appropriate
+    - as appropriate
+    - as needed
+    - as required
+    - if possible
+    - where possible
+    - etc.
+    - and/or
+    - several
+    - some
+    - minimal
+    - maximize
+    - minimize
+    - optimal
+    - state-of-the-art
+    - seamless
+    - intuitive
+    - normally
+    - usually
+    - typically
+  modal_verbs:
+    - shall
+    - must
+
+iso25010:
+  # ISO/IEC 25010:2023 product quality characteristics.
+  characteristics:
+    - Functional suitability
+    - Performance efficiency
+    - Compatibility
+    - Interaction capability
+    - Reliability
+    - Security
+    - Maintainability
+    - Flexibility
+    - Safety
+
+stride:
+  categories:
+    - Spoofing
+    - Tampering
+    - Repudiation
+    - Information disclosure
+    - Denial of service
+    - Elevation of privilege
+
+views_4plus1:
+  required:
+    - Scenarios view
+  optional:
+    - Logical view
+    - Development view
+    - Process view
+    - Physical view

@@ -1,0 +1,152 @@
+"""GitHub Issues + Projects adapter (section 5.1).
+
+The trigger is a label. The harness writes the Project Status field itself;
+the board shows the state, it does not control the flow.
+"""
+from __future__ import annotations
+
+from harness.adapters import PbiAdapter
+from harness.gates.github_client import GitHub, GitHubError
+
+PROJECT_FIELDS = """
+query($login: String!, $number: Int!) {
+  organization(login: $login) {
+    projectV2(number: $number) {
+      id
+      fields(first: 50) {
+        nodes {
+          ... on ProjectV2SingleSelectField { id name options { id name } }
+        }
+      }
+    }
+  }
+}
+"""
+
+ISSUE_ITEMS = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      id
+      projectItems(first: 20) { nodes { id project { id } } }
+    }
+  }
+}
+"""
+
+ADD_ITEM = """
+mutation($project: ID!, $content: ID!) {
+  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } }
+}
+"""
+
+SET_FIELD = """
+mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+  updateProjectV2ItemFieldValue(input: {
+    projectId: $project, itemId: $item, fieldId: $field,
+    value: {singleSelectOptionId: $option}
+  }) { projectV2Item { id } }
+}
+"""
+
+
+class GitHubAdapter(PbiAdapter):
+    def __init__(self, cfg: dict, github: GitHub | None = None):
+        self.cfg = cfg
+        self.g = (cfg.get("pbi") or {}).get("github") or {}
+        self.gh = github or GitHub.from_env()
+        if self.gh is None:
+            raise RuntimeError("no GitHub token (GITHUB_TOKEN, GH_TOKEN or `gh auth token`)")
+        self._project = None
+
+    @property
+    def issue_repo(self) -> str:
+        return self.g["issue_repo"]
+
+    # ------------------------------------------------------------ contract
+    def get_item(self, item_id) -> dict:
+        issue = self.gh.get_issue(self.issue_repo, item_id)
+        if issue is None:
+            raise KeyError(f"PBI #{item_id} not found in {self.issue_repo}")
+        return {
+            "id": issue["number"],
+            "title": issue.get("title"),
+            "body": issue.get("body") or "",
+            "state": issue.get("state"),
+            "labels": [lb["name"] for lb in issue.get("labels") or []],
+            "url": issue.get("html_url"),
+        }
+
+    def comment(self, item_id, body: str) -> str:
+        out = self.gh.request("POST", f"/repos/{self.issue_repo}/issues/{item_id}/comments",
+                              {"body": body})
+        return (out or {}).get("html_url", "")
+
+    def set_label(self, item_id, label: str, on: bool = True) -> None:
+        if on:
+            self.gh.request("POST", f"/repos/{self.issue_repo}/issues/{item_id}/labels",
+                            {"labels": [label]})
+            return
+        try:
+            self.gh.request("DELETE", f"/repos/{self.issue_repo}/issues/{item_id}/labels/{label}")
+        except GitHubError as exc:
+            if exc.status != 404:
+                raise
+
+    def set_status(self, item_id, state: str, step: str | None = None) -> None:
+        proj = self.g.get("project") or {}
+        status_map = proj.get("status_map") or {}
+        if state not in status_map:
+            raise KeyError(f"unknown harness state '{state}'. Known: {', '.join(status_map)}")
+        project_id, fields = self._load_project()
+        item = self._item_for(item_id, project_id)
+        self._set_select(project_id, item, fields, proj.get("status_field", "Status"), status_map[state])
+        step_field = proj.get("step_field")
+        if step and step_field and step_field in fields:
+            self._set_select(project_id, item, fields, step_field, step)
+
+    def open_pr(self, repo: str, head: str, base: str, title: str, body: str) -> str:
+        owner = repo.split("/")[0]
+        existing = self.gh.get(f"/repos/{repo}/pulls", state="open", head=f"{owner}:{head}") or []
+        if existing:
+            pr = existing[0]
+            self.gh.request("PATCH", f"/repos/{repo}/pulls/{pr['number']}", {"title": title, "body": body})
+            return pr["html_url"]
+        pr = self.gh.request("POST", f"/repos/{repo}/pulls",
+                             {"title": title, "head": head, "base": base, "body": body})
+        return (pr or {}).get("html_url", "")
+
+    def link(self, item_id, url: str, kind: str = "pr") -> None:
+        self.comment(item_id, f"Harness {kind}: {url}")
+
+    # ------------------------------------------------------------ project helpers
+    def _load_project(self):
+        if self._project is None:
+            proj = self.g.get("project") or {}
+            data = self.gh.graphql(PROJECT_FIELDS, {"login": self.g["owner"], "number": int(proj["number"])})
+            p = (data.get("organization") or {}).get("projectV2")
+            if not p:
+                raise KeyError(f"project #{proj['number']} not found in {self.g['owner']}")
+            fields = {f["name"]: f for f in (p.get("fields") or {}).get("nodes") or [] if f and "name" in f}
+            self._project = (p["id"], fields)
+        return self._project
+
+    def _item_for(self, item_id, project_id: str) -> str:
+        owner, name = self.issue_repo.split("/")
+        data = self.gh.graphql(ISSUE_ITEMS, {"owner": owner, "name": name, "number": int(item_id)})
+        issue = (data.get("repository") or {}).get("issue") or {}
+        for node in (issue.get("projectItems") or {}).get("nodes") or []:
+            if (node.get("project") or {}).get("id") == project_id:
+                return node["id"]
+        added = self.gh.graphql(ADD_ITEM, {"project": project_id, "content": issue["id"]})
+        return added["addProjectV2ItemById"]["item"]["id"]
+
+    def _set_select(self, project_id, item, fields, field_name, option_name) -> None:
+        field = fields.get(field_name)
+        if not field:
+            raise KeyError(f"project has no field '{field_name}'")
+        option = next((o["id"] for o in field.get("options") or [] if o["name"] == option_name), None)
+        if not option:
+            raise KeyError(f"field '{field_name}' has no option '{option_name}'")
+        self.gh.graphql(SET_FIELD, {"project": project_id, "item": item, "field": field["id"],
+                                    "option": option})

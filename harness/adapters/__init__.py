@@ -1,0 +1,55 @@
+"""PBI adapter contract (P9). Agents call `pbi.*` skills, never `gh` or Jira directly.
+
+Contract: get_item, comment, set_status, open_pr, link. GitHub is first;
+Jira and Azure DevOps come in phase 6.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+
+
+class PbiAdapter(ABC):
+    @abstractmethod
+    def get_item(self, item_id) -> dict:
+        """{id, title, body, state, labels, url}"""
+
+    @abstractmethod
+    def comment(self, item_id, body: str) -> str:
+        """Add a comment. Return its URL."""
+
+    @abstractmethod
+    def set_status(self, item_id, state: str, step: str | None = None) -> None:
+        """state is a harness state (a key of status_map)."""
+
+    @abstractmethod
+    def open_pr(self, repo: str, head: str, base: str, title: str, body: str) -> str:
+        """Open a PR. Return its URL. If one is open for `head`, update and return it."""
+
+    @abstractmethod
+    def link(self, item_id, url: str, kind: str = "pr") -> None:
+        """Link an artifact (PR, audit record) to the PBI."""
+
+    def set_label(self, item_id, label: str, on: bool = True) -> None:  # optional
+        raise NotImplementedError
+
+
+class NotBuiltYet(PbiAdapter):
+    """Placeholder for adapters planned in phase 6."""
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def _no(self, *_a, **_k):
+        raise NotImplementedError(f"the '{self.name}' adapter is planned for phase 6")
+
+    get_item = comment = set_status = open_pr = link = _no  # type: ignore[assignment]
+
+
+def get_adapter(cfg: dict, github=None) -> PbiAdapter:
+    kind = (cfg.get("pbi") or {}).get("adapter", "github")
+    if kind == "github":
+        from harness.adapters.github import GitHubAdapter
+        return GitHubAdapter(cfg, github)
+    if kind in ("jira", "azuredevops"):
+        return NotBuiltYet(kind)
+    raise ValueError(f"unknown PBI adapter '{kind}'")

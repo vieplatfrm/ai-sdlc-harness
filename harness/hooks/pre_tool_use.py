@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""PreToolUse: the guards that stop an agent early (section 9).
+
+- Path guard: a role writes only to its `roles.*.outputs` paths (P1, P4).
+- No merge, no force push, no push at all (the workflow pushes) (P10).
+- No secret access and no access to the audit folder (P7).
+- Network only to hosts in `network.allow` (P4).
+- Branch guard and commit guard (git flow, Conventional Commits, size).
+- No direct `gh` / GitHub API: use the pbi.* skills (P9).
+
+A human session (HARNESS_ROLE unset) only gets the merge, force-push,
+secret and audit-folder guards.
+"""
+from __future__ import annotations
+
+import fnmatch
+import os
+import re
+import shlex
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from harness import config as hc  # noqa: E402
+from harness import gitutil  # noqa: E402
+from harness.gates.ops import PR_DESCRIPTION  # noqa: E402
+from harness.hooks import common  # noqa: E402
+from harness.validators.code import check_branch_name, check_commit_message  # noqa: E402
+
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+READ_TOOLS = {"Read", "Glob", "Grep", "LS"}
+SECRET_FILE_RE = re.compile(r"(^|/)(\.env(\..*)?|\.netrc|\.git-credentials|id_rsa|id_ed25519|.*\.pem|.*\.key)$")
+SECRET_CMD_RE = re.compile(
+    r"(^|[\s;&|(])(printenv|env|set|export\s+-p|declare\s+-x)(\s*$|\s*[;&|)])"
+    r"|\$\{?\w*(TOKEN|SECRET|PASSWORD|PRIVATE_KEY|API_KEY)\w*\}?"
+    r"|/proc/[^/\s]+/environ|gh\s+auth\s+token|\.git-credentials|~/\.ssh|\.netrc",
+    re.I)
+NETWORK_CMDS = {"curl", "wget", "nc", "ncat", "telnet", "ssh", "scp", "sftp", "rsync", "ftp", "http", "https"}
+URL_RE = re.compile(r"\b(?:https?|wss?|ftp)://[^\s'\"<>]+")
+
+
+def deny(reason: str) -> None:
+    common.emit({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                        "permissionDecision": "deny",
+                                        "permissionDecisionReason": f"[harness] {reason}"}})
+
+
+def audit_dirs(run: common.Run) -> list[str]:
+    dirs = [str(run.audit_dir.resolve())]
+    if os.environ.get("RUNNER_TEMP"):
+        dirs.append(str(Path(os.environ["RUNNER_TEMP"], "audit").resolve()))
+    dirs.append(str(Path("~/.harness/audit").expanduser()))
+    return dirs
+
+
+def touches_audit(text: str, run: common.Run) -> bool:
+    return any(d in text for d in audit_dirs(run)) or "RUNNER_TEMP/audit" in text \
+        or "$RUNNER_TEMP" in text or ".harness/audit" in text
+
+
+def resolve(path: str, run: common.Run) -> Path:
+    p = Path(path).expanduser()
+    return (p if p.is_absolute() else run.cwd / p).resolve()
+
+
+# ---------------------------------------------------------------- path guard
+
+def check_write(path: str, run: common.Run, cfg: dict) -> str | None:
+    target = resolve(path, run)
+    if touches_audit(str(target), run):
+        return "the audit folder is read-only for agents"
+    for repo_name, root in (("specs", run.specs_dir), ("code", run.code_dir)):
+        if root is None or (root != target and root not in target.parents):
+            continue
+        rel = target.relative_to(root).as_posix()
+        if fnmatch.fnmatch(rel, PR_DESCRIPTION) and root == run.work_root():
+            return None
+        for out in hc.role_outputs(cfg, run.role):
+            if out.repo != repo_name:
+                continue
+            for pat in out.patterns():
+                if fnmatch.fnmatch(rel, hc.expand(pat, run.pbi, run.task if run.task else "*")):
+                    return None
+        return (f"role '{run.role}' may not write {repo_name}:{rel}. "
+                f"Allowed: {', '.join(allowed_list(cfg, run))}")
+    if run.specs_dir is None and run.code_dir is None:
+        rel = os.path.relpath(target, run.cwd)
+        if hc.allowed_write(cfg, run.role, rel, run.pbi, run.task) or rel == PR_DESCRIPTION:
+            return None
+        return f"role '{run.role}' may not write {rel}. Allowed: {', '.join(allowed_list(cfg, run))}"
+    if Path(tempfile.gettempdir()).resolve() in target.parents:
+        return None  # scratch files in the system temp folder, outside both repos
+    return f"{target} is outside the role's repos"
+
+
+def allowed_list(cfg: dict, run: common.Run) -> list[str]:
+    pats = [f"{o.repo}:{hc.expand(p, run.pbi, run.task or '*')}"
+            for o in hc.role_outputs(cfg, run.role) for p in o.patterns()]
+    return pats + [PR_DESCRIPTION]
+
+
+# ---------------------------------------------------------------- bash guard
+
+def _segments(cmd: str) -> list[list[str]]:
+    """Split a shell line into simple commands (best effort)."""
+    parts = re.split(r"\|\||&&|;|\||\n", cmd)
+    out = []
+    for part in parts:
+        try:
+            toks = shlex.split(part, posix=True)
+        except ValueError:
+            toks = part.split()
+        while toks and ("=" in toks[0] and not toks[0].startswith("-") and toks[0].split("=")[0].isidentifier()):
+            toks = toks[1:]  # drop VAR=value prefixes
+        if toks and toks[0] in ("sudo", "command", "exec", "nohup", "time"):
+            toks = toks[1:]
+        if toks:
+            out.append(toks)
+    return out
+
+
+def commit_message(cmd: str, toks: list[str], cwd: Path) -> str | None:
+    heredoc = re.search(r"<<-?\s*'?\"?(\w+)'?\"?\s*\n(.*?)\n\s*\1", cmd, re.S)
+    if heredoc and "commit" in cmd:
+        return heredoc.group(2)
+    msgs, i = [], 0
+    while i < len(toks):
+        t = toks[i]
+        if t in ("-m", "--message") and i + 1 < len(toks):
+            msgs.append(toks[i + 1])
+            i += 2
+            continue
+        if t.startswith("--message="):
+            msgs.append(t.split("=", 1)[1])
+        elif t.startswith("-m") and len(t) > 2:
+            msgs.append(t[2:])
+        elif t in ("-F", "--file") and i + 1 < len(toks):
+            p = Path(toks[i + 1])
+            p = p if p.is_absolute() else cwd / p
+            if p.is_file():
+                msgs.append(p.read_text(encoding="utf-8"))
+            i += 2
+            continue
+        i += 1
+    return "\n\n".join(msgs) if msgs else None
+
+
+def staged_size(cwd: Path, all_flag: bool) -> tuple[int, int]:
+    args = ["diff", "--numstat"] + ([] if all_flag else ["--cached"])
+    out = gitutil.git(cwd, *args, check=False)
+    lines = files = 0
+    for row in out.splitlines():
+        parts = row.split("\t")
+        if len(parts) == 3:
+            files += 1
+            lines += sum(int(x) for x in parts[:2] if x.isdigit())
+    return lines, files
+
+
+def check_git(toks: list[str], cmd: str, run: common.Run, cfg: dict) -> str | None:
+    sub = next((t for t in toks[1:] if not t.startswith("-")), "")
+    if sub == "push":
+        if any(t in ("-f", "--force", "--force-with-lease", "--mirror", "--delete", "-d") or t.startswith("--force")
+               or (t.startswith("+") and len(t) > 1) for t in toks):
+            return "force push and branch deletion are blocked"
+        if not run.governed:
+            prot = [t for t in toks[2:] if re.search(r"(^|:)(main|master|develop|release/.+|hotfix/.+)$", t)]
+            return f"push to protected branch {prot[0]} is blocked. Open a PR" if prot else None
+        return "agents do not push. The workflow pushes the branch and opens the PR"
+    if not run.governed:
+        return None
+    if sub in ("merge", "rebase") and run.governed:
+        return f"'git {sub}' is not allowed for agents. Humans merge at PR gates (P10)"
+    if sub in ("reset", "checkout", "switch", "branch") and any(
+            re.fullmatch(r"(origin/)?(main|master|develop|release/.+|hotfix/.+)", t) for t in toks[2:]):
+        return "agents work only on their own branch"
+    if sub == "config" and any(t.startswith(("core.hooksPath", "user.")) for t in toks):
+        return "agents may not change git hooks or identity"
+    if sub == "commit":
+        if any(t in ("--no-verify", "-n") for t in toks):
+            return "--no-verify is blocked"
+        if run.role != "dev":
+            return "spec roles do not commit. The workflow commits your outputs"
+        cwd = run.code_dir or run.cwd
+        branch = gitutil.current_branch(cwd)
+        problems = check_branch_name(branch, run.role, run.pbi, run.task)
+        msg = commit_message(cmd, toks, cwd)
+        if msg is None:
+            problems.append("give the message with -m or -F so the commit guard can check it")
+        else:
+            problems += check_commit_message(msg, cfg)
+        c = (cfg.get("instructions") or {}).get("commits") or {}
+        lines, files = staged_size(cwd, "-a" in toks or "--all" in toks)
+        if lines > int(c.get("max_lines", 300)):
+            problems.append(f"commit has {lines} changed lines, limit {c.get('max_lines', 300)}. Split it")
+        if files > int(c.get("max_files", 10)):
+            problems.append(f"commit has {files} files, limit {c.get('max_files', 10)}. Split it")
+        if problems:
+            return "commit guard: " + "; ".join(problems)
+    return None
+
+
+def host_allowed(host: str, allow: list[str]) -> bool:
+    host = (host or "").lower()
+    return any(host == a or host.endswith("." + a) for a in allow)
+
+
+def check_bash(cmd: str, run: common.Run, cfg: dict) -> str | None:
+    if touches_audit(cmd, run):
+        return "the audit folder is read-only for agents"
+    if SECRET_CMD_RE.search(cmd):
+        return "reading secrets or the environment is blocked"
+    if re.search(r"\bgh\s+pr\s+merge\b|/pulls/\d+/merge\b|\bmergePullRequest\b", cmd):
+        return "agents cannot merge. A human merges at the PR gate (P10)"
+    allow = list((cfg.get("network") or {}).get("allow") or [])
+    for toks in _segments(cmd):
+        name = Path(toks[0]).name
+        if name == "git":
+            reason = check_git(toks, cmd, run, cfg)
+            if reason:
+                return reason
+            continue
+        if not run.governed:
+            continue
+        if name == "gh":
+            return "use the pbi.* skills, not gh (P9)"
+        if name in NETWORK_CMDS:
+            urls = URL_RE.findall(" ".join(toks))
+            hosts = [urlparse(u).hostname for u in urls] or [t for t in toks[1:] if "." in t and not t.startswith("-")][:1]
+            if not hosts or not all(host_allowed(h, allow) for h in hosts):
+                return f"network access to {', '.join(map(str, hosts)) or 'unknown host'} is blocked. " \
+                       f"Allowed: {', '.join(allow) or 'none'}"
+    if run.governed:
+        for u in URL_RE.findall(cmd):
+            h = urlparse(u).hostname
+            if h and not host_allowed(h, allow) and h not in ("localhost", "127.0.0.1"):
+                return f"network access to {h} is blocked. Allowed: {', '.join(allow) or 'none'}"
+    return None
+
+
+# ---------------------------------------------------------------- main
+
+def decide(data: dict, run: common.Run, cfg: dict) -> str | None:
+    tool = data.get("tool_name") or ""
+    ti = data.get("tool_input") or {}
+    if tool in WRITE_TOOLS:
+        path = ti.get("file_path") or ti.get("notebook_path") or ""
+        if touches_audit(str(resolve(path, run)), run):
+            return "the audit folder is read-only for agents"
+        if SECRET_FILE_RE.search(path):
+            return "writing secret files is blocked"
+        return check_write(path, run, cfg) if run.governed else None
+    if tool in READ_TOOLS:
+        path = ti.get("file_path") or ti.get("path") or ti.get("pattern") or ""
+        if touches_audit(str(resolve(path, run)) if path else "", run):
+            return "the audit folder is not readable by agents"
+        if SECRET_FILE_RE.search(path):
+            return "reading secret files is blocked"
+        return None
+    if tool == "Bash":
+        return check_bash(ti.get("command") or "", run, cfg)
+    if run.governed and tool == "WebFetch":
+        host = urlparse(ti.get("url") or "").hostname or ""
+        allow = list((cfg.get("network") or {}).get("allow") or [])
+        return None if host_allowed(host, allow) else f"network access to {host} is blocked"
+    if run.governed and tool == "WebSearch":
+        return "web search is not on the network allow-list"
+    return None
+
+
+def main() -> int:
+    data = common.read_input()
+    run = common.current_run(data)
+    cfg = common.load_cfg(run)
+    try:
+        reason = decide(data, run, cfg)
+    except Exception as exc:  # fail closed for agents, open for humans
+        reason = f"guard error: {exc}" if run.governed else None
+    common.log(run, "tool_blocked" if reason else "tool_call", step="pre_tool_use",
+               tool=data.get("tool_name"), input_hash=common.input_hash(data.get("tool_input")),
+               result=reason or "allowed",
+               artifact_path=(data.get("tool_input") or {}).get("file_path"))
+    if reason:
+        deny(reason)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

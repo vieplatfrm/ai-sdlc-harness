@@ -1,0 +1,30 @@
+# Copy to the audit repo. Rejects a commit that changes or deletes an existing file.
+# With the ruleset (no force push, no deletion, only the audit App can push) the repo is append-only.
+name: append-only
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  append-only:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Only new files under runs/
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA" | while IFS=$'\t' read -r status path; do
+            if [ "$status" != "A" ]; then echo "FAIL $status $path: existing files cannot change"; exit 1; fi
+            case "$path" in runs/*) ;; *) echo "FAIL $path: files must be under runs/"; exit 1;; esac
+          done
+          echo "PASS append-only"

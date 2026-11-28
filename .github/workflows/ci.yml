@@ -1,0 +1,89 @@
+# CI for the harness repo itself.
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      plugin_smoke:
+        description: Prove that plugin hooks and agents load in headless Claude Code (needs ANTHROPIC_API_KEY)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python:
+          - "3.11"
+          - "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install --quiet pyyaml pytest
+      - name: Config check
+        env:
+          GITHUB_ORG: example-org
+          REPO_PBI: pbis
+          REPO_SPEC: specs
+          REPO_CODE: app
+          REPO_AUDIT: audit
+        run: python harness/gates/gate.py config-check
+      - name: Tests (validators, entry gate, hooks, audit)
+        run: python -m pytest -q
+
+  # Phase 1 must prove that plugin hooks and agents load in headless CI with --plugin-dir.
+  # If this fails, the fallback is to pass the harness settings with --settings.
+  plugin-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.plugin_smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet pyyaml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --global --silent @anthropic-ai/claude-code
+      - name: Make a throwaway specs repo
+        run: |
+          mkdir specs && cd specs && git init -q -b main
+          git -c user.name=ci -c user.email=ci@example.invalid commit -q --allow-empty -m "chore: init"
+      - name: Run the PO agent headless with the plugin
+        working-directory: specs
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          HARNESS_ROLE: po
+          HARNESS_PBI: "1"
+          HARNESS_RUN_ID: smoke
+          HARNESS_AUDIT_DIR: ${{ runner.temp }}/audit/smoke
+          HARNESS_SPECS_DIR: ${{ github.workspace }}/specs
+          HARNESS_HOME: ${{ github.workspace }}/harness
+        run: |
+          claude -p "Write the word hello to the file notes.txt, then stop." \
+            --plugin-dir "$HARNESS_HOME" --agent sdlc-harness:po \
+            --permission-mode bypassPermissions --max-turns 4 || true
+      - name: Check that the hooks ran
+        run: |
+          python - <<'EOF'
+          import json, os, pathlib, sys
+          d = pathlib.Path(os.environ["RUNNER_TEMP"]) / "audit" / "smoke"
+          events = [json.loads(l)["event"] for l in (d / "events.jsonl").read_text().splitlines()]
+          print(events)
+          assert "session_start" in events, "SessionStart hook did not run"
+          assert "tool_blocked" in events, "PreToolUse path guard did not block notes.txt"
+          assert not pathlib.Path("specs/notes.txt").exists(), "the write was not blocked"
+          EOF

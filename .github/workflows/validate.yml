@@ -1,0 +1,89 @@
+# Reusable workflow: CI checks for any spec or code PR (plan section 9, "CI on every PR").
+# Runs every validator again, plus traceability and the P1 scope check.
+# Also runs on pushes to the default branch, so E3 finds green checks on merge commits.
+name: harness-validate
+
+on:
+  workflow_call:
+    inputs:
+      kind:
+        description: specs | code
+        type: string
+        required: true
+      harness_repo:
+        type: string
+        required: true
+      harness_ref:
+        type: string
+        required: true
+      setup_command:
+        description: Optional shell command to install the code toolchain (code PRs)
+        type: string
+        default: ""
+    secrets:
+      HARNESS_APP_ID:
+        required: true
+      HARNESS_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: harness validators
+    runs-on: ubuntu-latest
+    steps:
+      - name: Paths
+        run: echo "HARNESS_HOME=$RUNNER_TEMP/harness" >> "$GITHUB_ENV"
+
+      - name: App token
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.HARNESS_APP_ID }}
+          private-key: ${{ secrets.HARNESS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Check out the harness (outside the workspace)
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            clone --quiet --depth 1 --branch "${{ inputs.harness_ref }}" \
+            "https://github.com/${{ inputs.harness_repo }}.git" "$HARNESS_HOME"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install --quiet pyyaml
+
+      - name: Toolchain
+        if: inputs.setup_command != ''
+        run: ${{ inputs.setup_command }}
+
+      - name: Config check
+        run: python "$HARNESS_HOME/harness/gates/gate.py" config-check
+
+      - name: Validators
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+            python "$HARNESS_HOME/harness/gates/gate.py" ci --kind "${{ inputs.kind }}" \
+              --base "origin/$GITHUB_BASE_REF" --head HEAD --branch "$GITHUB_HEAD_REF" \
+              --event pull_request --pr-body-file "$RUNNER_TEMP/pr-body.md"
+          else
+            base="$BEFORE"
+            if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then base="HEAD~1"; fi
+            python "$HARNESS_HOME/harness/gates/gate.py" ci --kind "${{ inputs.kind }}" \
+              --base "$base" --head HEAD --branch "$GITHUB_REF_NAME" --event push
+          fi
