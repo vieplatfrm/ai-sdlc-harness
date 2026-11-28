@@ -138,6 +138,12 @@ harness finish  --role po --pbi 1 [--no-pr]
 
 Exit codes: `0` done, `1` not ready or needs a human, `2` usage or setup error.
 
+**Agents only on your machine (`runner.agent_runs: local`).** By default CI starts the role agents
+(`ci`) and pays for the LLM API. Set `runner.agent_runs: local` in `harness-overrides.yaml` to stop that. CI
+still runs the validators, routes each event and marks stale specs, but it starts no agent. The CI run
+summary of the `route` job lists the command to run instead, for example `harness run --role ba --pbi 1` or
+`harness respond --pr 9`. `harness next` and `harness status` show the same work from your machine.
+
 ### Claude Code without the runner
 
 ```bash

@@ -47,6 +47,7 @@ def _read_yaml(path: Path) -> dict:
 
 DOTENV = ".env"
 WORKSPACE_OPTIONS = ("worktree", "in-place")   # instructions.workspace; the first one is the default
+AGENT_RUNS_OPTIONS = ("ci", "local")           # runner.agent_runs; the first one is the default
 _DOTENV_LINE = re.compile(r"^\s*(?:export\s+|\$)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 _VAR_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*)|(\$))")
 
@@ -294,4 +295,7 @@ def check_config(cfg: dict) -> list[str]:
     workspace = (cfg.get("instructions") or {}).get("workspace", WORKSPACE_OPTIONS[0])
     if workspace not in WORKSPACE_OPTIONS:
         errors.append(f"instructions.workspace: '{workspace}' is not one of: {', '.join(WORKSPACE_OPTIONS)}")
+    agent_runs = (cfg.get("runner") or {}).get("agent_runs", AGENT_RUNS_OPTIONS[0])
+    if agent_runs not in AGENT_RUNS_OPTIONS:
+        errors.append(f"runner.agent_runs: '{agent_runs}' is not one of: {', '.join(AGENT_RUNS_OPTIONS)}")
     return errors

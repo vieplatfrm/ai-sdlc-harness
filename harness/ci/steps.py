@@ -218,8 +218,37 @@ def cmd_route(args) -> int:
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     jobs = route_event(cfg, Path.cwd(), os.environ.get("GITHUB_EVENT_NAME", ""), event,
                        push_stale=not args.no_push)
+    if agent_runs(cfg) == "local" and jobs:
+        report_local(cfg, jobs)
+        jobs = []
     print(f"matrix={json.dumps(jobs)}")
     return 0
+
+
+def agent_runs(cfg: dict) -> str:
+    """runner.agent_runs: ci (CI starts the role agents) or local (people start them)."""
+    return str((cfg.get("runner") or {}).get("agent_runs", hc.AGENT_RUNS_OPTIONS[0]))
+
+
+def local_command(cfg: dict, job: dict) -> str:
+    """The command a person runs for a routed job."""
+    if job.get("pr_number"):
+        return f"harness respond --pr {job['pr_number']}" + (" --code" if job.get("task") else "")
+    cmd = f"harness run --role {job['role']} --pbi {job['pbi']}"
+    return cmd + (f" --task {job['task']}" if job.get("task") else "")
+
+
+def report_local(cfg: dict, jobs: list[dict]) -> None:
+    """runner.agent_runs: local. No agent runs in CI (no LLM cost); say what to run instead."""
+    lines = ["### Agent runs are local (`runner.agent_runs: local`)", "",
+             "CI starts no role agent. Run these from your machine:", "", "```"]
+    lines += [local_command(cfg, j) for j in jobs] + ["```"]
+    text = "\n".join(lines) + "\n"
+    print(text, file=sys.stderr)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(text)
 
 
 # ---------------------------------------------------------------- main
