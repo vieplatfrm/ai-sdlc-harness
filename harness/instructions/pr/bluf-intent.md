@@ -6,7 +6,7 @@
 - "Decisions for you" holds every open question (section 4.2 format), or "None".
 - Explain intent, not the diff. Do not list changed files (5 file paths or more fails).
 - Review guide: tell the reviewer where human judgment is needed. Name generated files to skip.
-- 40 lines or fewer in total.
+- 40 lines or fewer, not counting "Decisions for you". Copy the questions in full, with the table header row.
 
 ## Template link
 `templates/pr-bluf-intent.md`

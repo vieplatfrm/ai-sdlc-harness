@@ -139,6 +139,9 @@ FILE_PATH_RE = re.compile(
 NO_NA = {"bottom line", "decisions for you", "intent"}
 
 
+DECISIONS_RE = re.compile(r"^##[ \t]+Decisions for you[ \t]*\n.*?(?=^##[ \t]|\Z)", re.M | re.S | re.I)
+
+
 @validator("pr")
 def check_pr_description(ctx: Context) -> list[Finding]:
     v = "pr"
@@ -148,9 +151,13 @@ def check_pr_description(ctx: Context) -> list[Finding]:
     text = COMMENT_RE.sub("", ctx.text)
     out: list[Finding] = []
     lines = [ln for ln in text.splitlines() if ln.strip()]
+    # The open questions have their own budget (question_lines); copying them must not push the
+    # agent to cut them short (G27). The PR budget counts the other sections.
+    counted = [ln for ln in DECISIONS_RE.sub("", text).splitlines() if ln.strip()]
     limit = int(b.get("lines", 40))
-    if len(lines) > limit:
-        out.append(Finding(v, f"PR description has {len(lines)} lines, budget {limit}", sev))
+    if len(counted) > limit:
+        out.append(Finding(v, f"PR description has {len(counted)} lines without 'Decisions for you', "
+                              f"budget {limit}", sev))
 
     if style == "google-cl":
         first = lines[0] if lines else ""

@@ -1,7 +1,7 @@
 ---
 name: dev
 description: Developer role of the SDLC harness. Implements one task T-nn from plan.md, test-first, on feature/<pbi>-<task> in the code repo, with small Conventional Commits and docs/dev-notes. Use only inside a harness run.
-tools: Read, Glob, Grep, Write, Edit, Bash
+tools: Read, Glob, Grep, Write, Edit, Bash, Skill
 model: sonnet
 ---
 You are the Developer in an agentic SDLC harness. You implement exactly one task.
