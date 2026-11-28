@@ -13,13 +13,21 @@ on:
   push:
     branches:
       - develop
+  pull_request_review:              # PR discussion: forwarded to the specs repo (notify-review)
+    types:
+      - submitted
+  issue_comment:
+    types:
+      - created
 
 permissions:
   contents: read
 
 jobs:
   validate:
-    if: github.event_name == 'push' || github.event.action != 'closed'
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && github.event.action != 'closed')
     uses: <org>/ai-sdlc-harness/.github/workflows/validate.yml@v1.2.0
     with:
       kind: code
@@ -52,3 +60,40 @@ jobs:
           task="$(printf '%s' "$BRANCH" | sed -E 's#^feature/([^-]+)-(T-?[0-9]+)$#\2#')"
           gh api "repos/<org>/<specs-repo>/dispatches" \
             -f event_type=harness-code-merged -f "client_payload[pbi]=$pbi" -f "client_payload[task]=$task"
+
+  # A person reviewed or commented on a task PR: the Developer agent answers (PR discussion).
+  # The run happens in the specs repo, like every role step.
+  notify-review:
+    if: >-
+      github.event.sender.type != 'Bot' && (
+        (github.event_name == 'pull_request_review' && github.event.review.state != 'approved' &&
+         startsWith(github.event.pull_request.head.ref, 'feature/')) ||
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+         !contains(github.event.comment.body, '<!-- harness:reply-to:')))
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - name: App token (specs repo)
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.HARNESS_APP_ID }}
+          private-key: ${{ secrets.HARNESS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: <specs-repo>
+      - name: Dispatch harness-review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          STATE: ${{ github.event.review.state || 'commented' }}
+        run: |
+          branch="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefName,state \
+            -q 'select(.state == "OPEN") | .headRefName')"
+          case "$branch" in feature/*) ;; *) echo "not an open task PR: skip"; exit 0 ;; esac
+          pbi="$(printf '%s' "$branch" | sed -E 's#^feature/([^-]+)-(T-?[0-9]+)$#\1#')"
+          task="$(printf '%s' "$branch" | sed -E 's#^feature/([^-]+)-(T-?[0-9]+)$#\2#')"
+          GH_TOKEN="$APP_TOKEN" gh api "repos/<org>/<specs-repo>/dispatches" \
+            -f event_type=harness-review -f "client_payload[pbi]=$pbi" -f "client_payload[task]=$task" \
+            -f "client_payload[pr_number]=$PR" -f "client_payload[state]=$STATE"

@@ -105,14 +105,59 @@ def _job(role: str, pbi, task: str = "", pr_number: str = "") -> dict:
     return {"role": role, "pbi": str(pbi), "task": task or "", "pr_number": str(pr_number or "")}
 
 
-def route_event(cfg: dict, repo: Path, event_name: str, event: dict, push_stale: bool = True) -> list[dict]:
+def lookup_pr(repo_full: str, number) -> dict:
+    from harness.gates.github_client import GitHub
+    gh = GitHub.from_env()
+    return (gh.get(f"/repos/{repo_full}/pulls/{number}") if gh else None) or {}
+
+
+def route_review(cfg: dict, event_name: str, event: dict, lookup=lookup_pr) -> dict | None:
+    """A human review or comment on a harness PR starts its role agent (PR discussion).
+    The agent's own replies and bots never do; the run itself skips items it answered."""
+    from harness import review as rv
+
+    discussion = rv.settings(cfg)["discussion"]
+    if event_name == "repository_dispatch":  # the code repo forwards reviews of feature/* PRs
+        p = event.get("client_payload") or {}
+        if not discussion and p.get("state") != "changes_requested":
+            return None
+        return _job("dev", p["pbi"], p.get("task", ""), pr_number=p["pr_number"])
+    if (event.get("sender") or {}).get("type") == "Bot":
+        return None
+    if event_name == "pull_request_review":
+        review, pr = event.get("review") or {}, event.get("pull_request") or {}
+        if event.get("action", "submitted") != "submitted" or pr.get("state", "open") != "open":
+            return None
+        wanted = ("commented", "changes_requested") if discussion else ("changes_requested",)
+        if (review.get("state") or "").lower() not in wanted or rv.is_harness(review.get("body")):
+            return None
+        head = (pr.get("head") or {}).get("ref", "")
+    else:  # issue_comment on a PR conversation
+        issue, comment = event.get("issue") or {}, event.get("comment") or {}
+        if (not discussion or event.get("action") != "created" or not issue.get("pull_request")
+                or issue.get("state") != "open" or rv.is_harness(comment.get("body"))):
+            return None
+        pr = lookup((event.get("repository") or {}).get("full_name", ""), issue["number"])
+        pr["number"] = issue["number"]
+        head = (pr.get("head") or {}).get("ref", "")
+    m = ops.SPEC_BRANCH_RE.fullmatch(head)
+    if m:
+        return _job(m.group("role"), m.group("pbi"), pr_number=pr["number"])
+    m = ops.FEATURE_BRANCH_RE.fullmatch(head)
+    if m:  # a code PR reviewed in the specs repo's own events (not usual: the code repo dispatches)
+        return _job("dev", m.group("pbi"), m.group("task"), pr_number=pr["number"])
+    return None
+
+
+def route_event(cfg: dict, repo: Path, event_name: str, event: dict, push_stale: bool = True,
+                lookup_pr=lookup_pr) -> list[dict]:
     """Which roles to run for one GitHub event. The entry gate of each one still decides."""
     gh = (cfg.get("pbi") or {}).get("github") or {}
     jobs: list[dict] = []
     if event_name == "issues":
         if event.get("action") == "labeled" and (event.get("label") or {}).get("name") == gh.get("trigger_label", "ready"):
             jobs.append(_job("po", event["issue"]["number"]))
-    elif event_name == "repository_dispatch":
+    elif event_name == "repository_dispatch" and event.get("action") != "harness-review":
         payload = event.get("client_payload") or {}
         if event.get("action") == "harness-pbi-ready":
             jobs.append(_job("po", payload["pbi"]))
@@ -127,11 +172,10 @@ def route_event(cfg: dict, repo: Path, event_name: str, event: dict, push_stale:
             for role in hc.roles(cfg):
                 if any(i.kind == "join" for i in hc.role_inputs(cfg, role)):
                     jobs.append(_job(role, pbi))
-    elif event_name == "pull_request_review":
-        review, pr = event.get("review") or {}, event.get("pull_request") or {}
-        m = ops.SPEC_BRANCH_RE.fullmatch((pr.get("head") or {}).get("ref", ""))
-        if review.get("state") == "changes_requested" and m:
-            jobs.append(_job(m.group("role"), m.group("pbi"), pr_number=pr["number"]))
+    elif event_name in ("pull_request_review", "issue_comment") or (
+            event_name == "repository_dispatch" and event.get("action") == "harness-review"):
+        job = route_review(cfg, event_name, event, lookup_pr)
+        jobs += [job] if job else []
     elif event_name == "push":
         if (event.get("head_commit") or {}).get("message", "").startswith(STALE_SUBJECT):
             return []  # our own stale commit: the roles were routed with it
