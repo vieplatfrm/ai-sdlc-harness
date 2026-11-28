@@ -92,7 +92,7 @@ class RunContext:
         return cls(**json.loads((Path(audit_dir) / CONTEXT).read_text(encoding="utf-8")))
 
     def cfg(self) -> dict:
-        return hc.load_config(self.specs_clone or self.specs_dir)
+        return hc.load_config(self.specs_clone or self.specs_dir, code_dir=self.code_clone or self.code_dir)
 
     def step(self, cfg: dict | None = None) -> rs.Step:
         return rs.Step(cfg=cfg or self.cfg(), role=self.role, pbi=self.pbi, task=self.task,
