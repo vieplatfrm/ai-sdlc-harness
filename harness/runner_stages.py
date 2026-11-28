@@ -143,33 +143,35 @@ def waiting(cfg: dict, report: dict) -> str:
 
 # ---------------------------------------------------------------- prepare
 
-def prepare(step: Step, require_clean: bool = False) -> str:
-    """Check out the work branch, save the PBI and review comments, set the status.
-    Returns the work branch."""
-    wd = step.work_dir
-    branch, base = step.branches()
-    hdir = wd / ".harness"
-    hdir.mkdir(exist_ok=True)
-    exclude = wd / ".git" / "info" / "exclude"
+def exclude_harness_dir(wd: Path) -> None:
+    """Keep .harness/ out of git. In a worktree .git is a file, so ask git for the path."""
+    rel = run_git(wd, "rev-parse", "--git-path", "info/exclude").strip()
+    exclude = Path(rel) if Path(rel).is_absolute() else wd / rel
     exclude.parent.mkdir(parents=True, exist_ok=True)
     if ".harness/" not in (exclude.read_text() if exclude.exists() else ""):
         with open(exclude, "a") as fh:
             fh.write("\n.harness/\n")
 
-    if require_clean:  # local: never carry a person's work into the agent's branch
-        dirty = [ln for ln in run_git(wd, "status", "--porcelain").splitlines() if ln.strip()]
-        if dirty:
-            raise StageError(f"{wd} has uncommitted changes. Commit or stash them first:\n  "
-                             + "\n  ".join(dirty[:10]))
 
-    if step.pr_number:  # rework after "changes requested": continue on the PR branch
-        run_git(wd, "fetch", "-q", "origin", branch, auth=True)
-        run_git(wd, "checkout", "-q", "-B", branch, f"origin/{branch}")
+def prepare(step: Step, checkout: bool = True) -> str:
+    """Check out the work branch, save the PBI and review comments, set the status.
+    Returns the work branch. checkout=False: the runner already made a worktree at the
+    right commit (local runs)."""
+    wd = step.work_dir
+    branch, base = step.branches()
+    hdir = wd / ".harness"
+    hdir.mkdir(exist_ok=True)
+    exclude_harness_dir(wd)
+
+    if checkout:
+        if step.pr_number:  # rework after "changes requested": continue on the PR branch
+            run_git(wd, "fetch", "-q", "origin", branch, auth=True)
+            run_git(wd, "checkout", "-q", "-B", branch, f"origin/{branch}")
+        else:
+            run_git(wd, "checkout", "-q", "-B", branch, f"origin/{base}")
+    if step.pr_number:
         (hdir / "review.md").write_text(review_comments(step), encoding="utf-8")
     else:
-        if require_clean:
-            run_git(wd, "fetch", "-q", "origin", base, auth=True)
-        run_git(wd, "checkout", "-q", "-B", branch, f"origin/{base}")
         (hdir / "review.md").unlink(missing_ok=True)
     (hdir / "pr-description.md").unlink(missing_ok=True)
 

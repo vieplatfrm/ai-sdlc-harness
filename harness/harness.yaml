@@ -44,6 +44,7 @@ runner:
   retry_limit: 3
   stuck_hours: 24                    # E3 / E5 failure older than this: needs-human
   run_name: "harness pbi-{pbi}-{role}"   # also the concurrency group (E8)
+  local_work_dir: ~/.harness/work/   # local runs: one git worktree per run, your clone is not switched
 
 models:
   default: standard
