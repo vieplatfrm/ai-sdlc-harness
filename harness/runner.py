@@ -449,12 +449,20 @@ def live_line(rec: dict) -> str | None:
                 out.append(f"  ✗ {_short(text, 160)}")
         return "\n".join(out) or None
     if kind == "system" and rec.get("subtype") not in (None, "init"):
-        return f"  · {rec.get('subtype')}: {_short(rec.get('message') or rec.get('content') or '', 140)}"
+        text = rec.get("message") or rec.get("content") or rec.get("text") or ""
+        return f"  · {rec.get('subtype')}: {_short(text, 140)}" if str(text).strip() else None  # G30
     if kind == "result":
         cost = rec.get("total_cost_usd")
         return (f"  = agent finished: {rec.get('subtype')}, {rec.get('num_turns')} turns"
                 + (f", ${cost:.2f}" if isinstance(cost, (int, float)) else ""))
     return None
+
+
+# The agent session sees only the harness: no user settings (personal hooks, plugins, skills), no MCP
+# servers or claude.ai connectors, no ~/AGENTS.md. The same flags apply locally and in CI (G29).
+ISOLATION_ARGS = ["--setting-sources", "project,local",
+                  "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {}}),
+                  "--settings", json.dumps({"enabledPlugins": {"cc-plugin-agents-md@builtin": False}})]
 
 
 def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
@@ -467,7 +475,7 @@ def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
         return 0
     text = rs.prompt(ctx.role, ctx.pbi, ctx.task, work)
     base = [claude_bin(), "--plugin-dir", str(HARNESS_HOME), "--agent", f"sdlc-harness:{ctx.role}",
-            "--model", ctx.model]
+            "--model", ctx.model, *ISOLATION_ARGS]
     env = agent_env(ctx, cfg)
     alog.append(Path(ctx.audit_dir), {"event": "agent_started", "role": ctx.role, "pbi_id": ctx.pbi,
                                       "step": "agent", "result": "interactive" if interactive else "headless"})

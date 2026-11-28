@@ -187,9 +187,10 @@ def questions(text: str) -> list[Question]:
         if cur is not None:
             cur.lines.append(ln.text)
     for q in result:
-        for row in table_rows(q.lines):
+        # option rows: `| A. ... |` in the question's table, with or without a header row (G27)
+        for row in (split_row(x) for x in q.lines if is_table_line(x)):
             m = re.match(r"^[*_]*([A-Z])\.\s", row[0] if row else "")
-            if m:
+            if m and m.group(1) not in q.options:
                 q.options.append(m.group(1))
         for line in q.lines:
             m = re.match(r"^\s*[*_]*Default used:?[*_]*:?\s*[*_]*([A-Z])\b", line)

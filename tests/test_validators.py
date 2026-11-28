@@ -171,6 +171,30 @@ def test_pr_description_valid(cfg):
     assert errors(v.run(["pr"], ctx_for(cfg, text, None))) == []
 
 
+QUESTIONS = "".join(
+    f"### Q{n}. Question {n}?\nWhy it matters: scope.\n\n| Option | Result | Cost |\n|---|---|---|\n"
+    f"| A. First | Simple | Low |\n| B. Second | Flexible | More work |\n\nDefault used: A\n"
+    f"Reviewer action: choose A or B\n\n" for n in range(1, 7))
+
+
+def test_pr_budget_does_not_count_the_decisions(cfg):
+    """G27: copying the open questions in full must not break the PR line budget."""
+    text = (FIXTURES / "pr-description.md").read_text()
+    head, _, rest = text.partition("## Decisions for you")
+    _, _, after = rest.partition("\n## ")
+    text = f"{head}## Decisions for you\n{QUESTIONS}## {after}"
+    assert len([ln for ln in text.splitlines() if ln.strip()]) > 40
+    assert not [f for f in v.run(["pr"], ctx_for(cfg, text, None)) if "budget" in f.message]
+    assert errors(v.run(["pr"], ctx_for(cfg, text, None))) == []
+
+
+def test_question_options_without_table_header():
+    from harness import markdown as md
+    text = "### Q1. Which data?\n| A. Full | Rich | Low |\n| B. Short | Small | Less |\nDefault used: A\n"
+    [q] = md.questions(text)
+    assert q.options == ["A", "B"] and q.default == "A"
+
+
 def test_pr_description_rejects_file_list_and_missing_intent(cfg):
     text = (FIXTURES / "pr-description.md").read_text()
     text = text.replace("## Intent", "## Purpose")
