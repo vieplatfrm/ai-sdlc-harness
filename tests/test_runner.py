@@ -27,7 +27,8 @@ if os.environ.get("FAKE_WRITE", "1") == "1":
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(fixtures / "product.md", out / "product.md")
     Path(".harness").mkdir(exist_ok=True)
-    shutil.copyfile(fixtures / "pr-description.md", ".harness/pr-description.md")
+    if os.environ.get("FAKE_PRDESC", "1") == "1":
+        shutil.copyfile(fixtures / "pr-description.md", ".harness/pr-description.md")
 print(json.dumps({{"type": "assistant", "message": {{"content": [
     {{"type": "tool_use", "name": "Write", "input": {{"file_path": "specs/123/product.md"}}}}]}}}}))
 print(json.dumps({{"type": "result", "subtype": "success", "num_turns": 3, "total_cost_usd": 0.12,
@@ -348,3 +349,57 @@ def test_ci_jobs_share_the_context(env, tmp_path, monkeypatch, capsys):
     assert not env["work"].exists()
     assert ctx.stages["finish"]["outcome"] == "pr_opened"
     assert "outcome=pr_opened" in out_file.read_text()
+
+
+# ---------------------------------------------------------------- instructions.workspace
+
+def use_in_place(repo: Path) -> None:
+    (repo / "harness-overrides.yaml").write_text("instructions:\n  workspace: in-place\n")
+    git(repo, "add", "harness-overrides.yaml")
+    git(repo, "commit", "-q", "-m", "chore: in-place workspace")
+    git(repo, "push", "-q", "origin", "main")
+
+
+def test_in_place_switches_and_switches_back(env):
+    repo = env["repo"]
+    use_in_place(repo)
+    git(repo, "switch", "-q", "-c", "my-work")
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 0
+    ctx = only_run(env["audit"])
+    assert ctx.stages["prepare"]["workspace"] == "in-place" and ctx.work_dir is None
+    assert ctx.stages["finish"]["outcome"] == "pr_opened"
+    assert git(repo, "branch", "--show-current").strip() == "my-work"
+    assert ctx.return_branch is None
+    assert not env["work"].exists()
+    assert f"specs/{PBI}/product.md" in git(env["origin"], "ls-tree", "-r", "--name-only", f"spec/{PBI}/po")
+
+
+def test_in_place_switches_back_after_needs_human(env, monkeypatch):
+    repo = env["repo"]
+    use_in_place(repo)
+    monkeypatch.setenv("FAKE_PRDESC", "0")          # output written, no PR description: needs a human
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 1
+    assert git(repo, "branch", "--show-current").strip() == "main"
+    assert git(repo, "status", "--porcelain").strip() == ""
+    assert "leftovers" in git(repo, "stash", "list")
+
+
+def test_in_place_stops_on_local_changes(env):
+    repo = env["repo"]
+    use_in_place(repo)
+    (repo / "README.md").write_text("local edit\n")
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 2
+    assert git(repo, "branch", "--show-current").strip() == "main"
+    assert "prepare" not in only_run(env["audit"]).stages
+
+
+def test_workspace_instruction_is_loaded_and_checked(env):
+    from harness import config as hc
+    from harness.instructions_loader import select
+    cfg = hc.load_config(env["repo"])
+    assert any(p.as_posix().endswith("workspace/worktree.md") for p in select(cfg, "po"))
+    use_in_place(env["repo"])
+    cfg = hc.load_config(env["repo"])
+    assert any(p.as_posix().endswith("workspace/in-place.md") for p in select(cfg, "dev"))
+    cfg["instructions"]["workspace"] = "somewhere"
+    assert any("instructions.workspace" in e for e in hc.check_config(cfg))

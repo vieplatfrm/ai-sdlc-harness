@@ -14,9 +14,13 @@
 Without --run-id, a stage continues the latest unfinished run of that role and PBI.
 Without `pip install -e`, call it as `python <harness>/harness/runner.py ...`.
 
-Git: a local run never switches your clone. It works in worktrees under
-~/.harness/work/<run_id>/ (specs, and code for dev/sa/qe2), made from origin. After the PR
-they are removed; the work branch stays in your clone. In CI the checkouts are used in place.
+Git (instructions.workspace in harness.yaml):
+  worktree (default)  never switches your clone. The run works in worktrees under
+                      ~/.harness/work/<run_id>/ (specs, and code for dev/sa/qe2), made from
+                      origin, removed after the PR. The work branch stays in your clone.
+  in-place            switches your clone to the work branch (stops on local changes) and
+                      switches it back after the run.
+  CI always works in its fresh checkout.
 
 One run = one audit folder (local: ~/.harness/audit/<run_id>, CI: $HARNESS_AUDIT_DIR).
 The hooks write into the same folder. runner.json in that folder holds the run context.
@@ -70,7 +74,8 @@ class RunContext:
     stages: dict = field(default_factory=dict)
     specs_clone: str | None = None     # the person's clones: config, fetch, gate, worktree admin
     code_clone: str | None = None
-    work_dir: str | None = None        # local: ~/.harness/work/<run_id> (specs_dir, code_dir are in it)
+    work_dir: str | None = None        # worktree: ~/.harness/work/<run_id> (specs_dir, code_dir are in it)
+    return_branch: str | None = None   # in-place: the branch to switch the clone back to
 
     def save(self) -> None:
         Path(self.audit_dir).mkdir(parents=True, exist_ok=True)
@@ -110,8 +115,15 @@ def local_root(cfg: dict) -> Path:
 
 
 def work_root(cfg: dict) -> Path:
-    path = ((cfg.get("runner") or {}).get("local_work_dir")) or "~/.harness/work/"
+    path = ((cfg.get("instructions") or {}).get("workspace_dir")) or "~/.harness/work/"
     return Path(path).expanduser()
+
+
+def workspace(cfg: dict) -> str:
+    """instructions.workspace for a local run. CI always works in its fresh checkout."""
+    if in_ci():
+        return "ci"
+    return (cfg.get("instructions") or {}).get("workspace", hc.WORKSPACE_OPTIONS[0])
 
 
 def find_code_dir(cfg: dict, specs_dir: Path, given: str | None) -> Path | None:
@@ -301,18 +313,62 @@ def remove_worktrees(ctx: RunContext) -> None:
     shutil.rmtree(root, ignore_errors=True)
 
 
+def _work_clone(ctx: RunContext) -> Path:
+    return Path(ctx.code_clone or ctx.code_dir) if ctx.role == "dev" else Path(ctx.specs_clone or ctx.specs_dir)
+
+
+def switch_in_place(ctx: RunContext, cfg: dict) -> None:
+    """in-place: record the clone's branch, then let prepare switch it. Stops on local changes."""
+    clone = _work_clone(ctx)
+    dirty = [ln for ln in rs.run_git(clone, "status", "--porcelain").splitlines() if ln.strip()]
+    if dirty:
+        raise rs.StageError(f"workspace in-place: {clone} has uncommitted changes. Commit or stash them, "
+                            "or use `instructions.workspace: worktree`:\n  " + "\n  ".join(dirty[:10]))
+    current = rs.run_git(clone, "branch", "--show-current").strip() or \
+        rs.run_git(clone, "rev-parse", "HEAD").strip()
+    branch, base = ctx.step(cfg).branches()
+    _fetch(clone, base)
+    if ctx.pr_number:
+        _fetch(clone, branch, required=True)
+    ctx.return_branch = current
+    ctx.save()
+
+
+def switch_back(ctx: RunContext) -> None:
+    """in-place: put the clone back on the branch it was on. Leftover changes of a failed run
+    go to a named stash first, so the switch cannot fail on them or carry them over."""
+    if not ctx.return_branch:
+        return
+    clone = _work_clone(ctx)
+    try:
+        if rs.run_git(clone, "status", "--porcelain").strip():
+            rs.run_git(clone, "stash", "push", "-q", "-u", "-m", f"harness {ctx.run_id} leftovers")
+            say(f"note: the run's uncommitted files are in `git stash list` as 'harness {ctx.run_id} leftovers'")
+        rs.run_git(clone, "checkout", "-q", ctx.return_branch)
+        say(f"switched {clone} back to {ctx.return_branch}")
+        ctx.return_branch = None
+        ctx.save()
+    except RuntimeError as exc:
+        say(f"warning: cannot switch back: {exc}\n         run: git -C {clone} checkout {ctx.return_branch}")
+
+
 def stage_prepare(ctx: RunContext) -> str:
     cfg = ctx.cfg()
-    if in_ci():  # fresh checkouts: work in place
-        branch = rs.prepare(ctx.step(cfg))
-    else:
+    mode = workspace(cfg)
+    if mode == "worktree":
         for note in make_worktrees(ctx, cfg):
             say(f"note: {note}")
         branch = rs.prepare(ctx.step(cfg), checkout=False)
-    ctx.mark("prepare", branch=branch, work_dir=ctx.work_dir)
-    say(f"prepare: branch {branch} in {ctx.step(cfg).work_dir}")
-    if ctx.work_dir:
+    else:  # "ci" (fresh checkout) or "in-place" (the person's clone, switched back at the end)
+        if mode == "in-place":
+            switch_in_place(ctx, cfg)
+        branch = rs.prepare(ctx.step(cfg))
+    ctx.mark("prepare", branch=branch, workspace=mode, work_dir=ctx.work_dir)
+    say(f"prepare: branch {branch} in {ctx.step(cfg).work_dir} (workspace: {mode})")
+    if mode == "worktree":
         say(f"         your clone {ctx.specs_clone} is not touched")
+    elif mode == "in-place":
+        say(f"         your clone will switch back to {ctx.return_branch} after the run")
     return branch
 
 
@@ -443,6 +499,7 @@ def stage_finish(ctx: RunContext, open_pr: bool = True) -> dict:
     if result["outcome"] == "pr_opened" and ctx.work_dir:
         remove_worktrees(ctx)  # the branch is pushed, and stays in the clone
         ctx.mark("finish", **{k: v for k, v in result.items() if k != "cost"}, worktree="removed")
+    switch_back(ctx)
     return result
 
 
@@ -576,6 +633,7 @@ def cmd_run(args) -> int:
         result = stage_finish(ctx, open_pr=not args.no_pr)
         return EXIT_STOP if result["outcome"] == "needs_human" else EXIT_OK
     finally:
+        switch_back(ctx)  # in-place: also after a crash
         summary(ctx)
 
 

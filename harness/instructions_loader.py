@@ -47,6 +47,7 @@ def select(cfg: dict, role: str) -> list[Path]:
     for lang in i.get("coding") or []:
         add(f"coding/{lang}.md", "dev")
     add(f"branching/{i.get('branching', 'gitflow')}.md", "dev")
+    add(f"workspace/{i.get('workspace', hc.WORKSPACE_OPTIONS[0])}.md")
 
     out = []
     for rel in dict.fromkeys(files):
