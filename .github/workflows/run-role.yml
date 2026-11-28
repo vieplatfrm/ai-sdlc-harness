@@ -76,6 +76,14 @@ jobs:
           private-key: ${{ secrets.HARNESS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
+      - name: Explain a failed App token
+        if: failure() && steps.app.outcome == 'failure'
+        run: |
+          echo "::error::Cannot create the harness App token: HARNESS_APP_ID or HARNESS_APP_PRIVATE_KEY is wrong (G32)."
+          echo "::error::'Invalid keyData' means the key text changed when it was pasted. Set it from the .pem file:"
+          echo "::error::gh secret set HARNESS_APP_PRIVATE_KEY --org $GITHUB_REPOSITORY_OWNER --visibility selected --repos <specs repo>,<code repo> < key.pem"
+          echo "::error::Then run gate.py doctor from the specs repo."
+
       - name: Check out the harness (outside the workspace)
         env:
           TOKEN: ${{ steps.app.outputs.token }}
@@ -145,6 +153,14 @@ jobs:
           app-id: ${{ secrets.HARNESS_APP_ID }}
           private-key: ${{ secrets.HARNESS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
+
+      - name: Explain a failed App token
+        if: failure() && steps.app.outcome == 'failure'
+        run: |
+          echo "::error::Cannot create the harness App token: HARNESS_APP_ID or HARNESS_APP_PRIVATE_KEY is wrong (G32)."
+          echo "::error::'Invalid keyData' means the key text changed when it was pasted. Set it from the .pem file:"
+          echo "::error::gh secret set HARNESS_APP_PRIVATE_KEY --org $GITHUB_REPOSITORY_OWNER --visibility selected --repos <specs repo>,<code repo> < key.pem"
+          echo "::error::Then run gate.py doctor from the specs repo."
 
       - name: Check out the harness (outside the workspace)
         env:
@@ -250,6 +266,14 @@ jobs:
           private-key: ${{ secrets.HARNESS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
+      - name: Explain a failed App token
+        if: failure() && steps.app.outcome == 'failure'
+        run: |
+          echo "::error::Cannot create the harness App token: HARNESS_APP_ID or HARNESS_APP_PRIVATE_KEY is wrong (G32)."
+          echo "::error::'Invalid keyData' means the key text changed when it was pasted. Set it from the .pem file:"
+          echo "::error::gh secret set HARNESS_APP_PRIVATE_KEY --org $GITHUB_REPOSITORY_OWNER --visibility selected --repos <specs repo>,<code repo> < key.pem"
+          echo "::error::Then run gate.py doctor from the specs repo."
+
       - name: Check out the harness
         env:
           TOKEN: ${{ steps.app.outputs.token }}
@@ -291,6 +315,14 @@ jobs:
           private-key: ${{ secrets.HARNESS_AUDIT_APP_PRIVATE_KEY }}
           owner: ${{ steps.cfg.outputs.audit_owner }}
           repositories: ${{ steps.cfg.outputs.audit_name }}
+
+      - name: Explain a failed App token
+        if: failure() && steps.audit.outcome == 'failure'
+        run: |
+          echo "::error::Cannot create the audit App token: HARNESS_AUDIT_APP_ID or HARNESS_AUDIT_APP_PRIVATE_KEY is wrong (G32)."
+          echo "::error::'Invalid keyData' means the key text changed when it was pasted. Set it from the .pem file:"
+          echo "::error::gh secret set HARNESS_AUDIT_APP_PRIVATE_KEY --org $GITHUB_REPOSITORY_OWNER --visibility selected --repos <specs repo>,<code repo> < key.pem"
+          echo "::error::Then run gate.py doctor from the specs repo."
 
       - name: Check the hash chain and publish
         env:

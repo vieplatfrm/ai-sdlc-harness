@@ -177,3 +177,24 @@ def test_ci_specs_pr(specs_repo, merge_role, tmp_path):
     proc = subprocess.run(GATE + args, capture_output=True, text=True)
     assert proc.returncode == 1
     assert "status is draft" in proc.stdout and "may not change specs/123/product.md" in proc.stdout
+
+
+def test_ci_code_pr_reads_config_from_the_specs_repo(specs_repo, tmp_path):
+    """G33: a code PR runs in the code repo, with the config and specs of the specs repo."""
+    code = tmp_path / "code"
+    code.mkdir()
+    git(code, "init", "-q", "-b", "develop")
+    (code / "README.md").write_text("code\n")
+    git(code, "add", ".")
+    git(code, "commit", "-q", "-m", "chore: init")
+    git(code, "checkout", "-q", "-b", "chore/readme")
+    (code / "README.md").write_text("code, more\n")
+    git(code, "commit", "-qam", "docs: readme")
+    args = ["ci", "--kind", "code", "--repo", str(specs_repo), "--code-repo", str(code),
+            "--base", "develop", "--branch", "chore/readme", "--event", "pull_request"]
+    proc = subprocess.run(GATE + args, capture_output=True, text=True)
+    out = proc.stdout + proc.stderr
+    # The config loaded (no usage error), and lint and tests ran in the code repo: they fail here
+    # only because this code repo is empty.
+    assert proc.returncode == 1, out  # 2 would be a usage or config error
+    assert "code:lint+tests" in out and str(code / "package.json") in out

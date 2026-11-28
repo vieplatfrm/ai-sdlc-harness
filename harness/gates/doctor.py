@@ -114,6 +114,7 @@ def run(cfg: dict, gh: GitHub | None, specs_dir: Path | None = None) -> list[tup
         branch = repos.get("code_default_branch", "develop")
         texts[code] = _remote_workflows(gh, code, branch)
         rows += default_branch_check(gh, code, branch)
+        rows += code_validate_check(code, texts[code])
     rows += workflow_access(gh, {repo: workflow_refs(files) for repo, files in texts.items()})
     rows += secrets_check(gh, texts)
     return rows
@@ -159,6 +160,18 @@ def secrets_check(gh: GitHub, texts: dict[str, list[str]]) -> list[tuple[str, st
                      f"(Settings → Secrets and variables → Actions)" if missing
                      else f"{repo}: {', '.join(sorted(need))}"))
     return rows
+
+
+def code_validate_check(repo: str, texts: list[str]) -> list[tuple[str, str, str]]:
+    """A code repo calls validate.yml with `kind: code` and `specs_repo`: the config and the specs
+    live in the specs repo. Without it the validators stop on the config placeholders (G33)."""
+    calls = [t for t in texts if "workflows/validate.yml@" in t and re.search(r"^\s*kind:\s*code\b", t, re.M)]
+    if not calls:
+        return []
+    if all(re.search(r"^\s*specs_repo:\s*\S+/\S+", t, re.M) for t in calls):
+        return [("code validate", "PASS", f"{repo}: validate.yml gets specs_repo")]
+    return [("code validate", "FAIL", f"{repo}: validate.yml (kind: code) needs `specs_repo: <owner>/<specs repo>`. "
+                                      "Copy it from examples/code-repo/.github/workflows/harness.yml")]
 
 
 def default_branch_check(gh: GitHub, repo: str, branch: str) -> list[tuple[str, str, str]]:

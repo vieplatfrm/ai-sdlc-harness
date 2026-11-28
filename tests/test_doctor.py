@@ -164,3 +164,11 @@ def test_secrets_unreadable_warn():
     r["/repos/acme/specs/actions/secrets"] = GitHubError(403, "Must have admin rights")
     [(n, s, d)] = doctor.secrets_check(FakeGH(r), {"acme/specs": [CALLER]})
     assert s == "WARN" and "ANTHROPIC_API_KEY, HARNESS_APP_ID" in d
+
+
+def test_code_validate_needs_specs_repo():
+    without = "jobs:\n  v:\n    uses: acme/h/.github/workflows/validate.yml@v1\n    with:\n      kind: code\n"
+    with_it = without + "      specs_repo: acme/specs\n"
+    assert doctor.code_validate_check("acme/code", [without])[0][1] == "FAIL"
+    assert doctor.code_validate_check("acme/code", [with_it])[0][1] == "PASS"
+    assert doctor.code_validate_check("acme/code", ["jobs: {}\n"]) == []

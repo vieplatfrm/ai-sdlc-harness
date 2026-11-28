@@ -20,6 +20,10 @@ on:
         description: Optional shell command to install the code toolchain (code PRs)
         type: string
         default: ""
+      specs_repo:
+        description: owner/name of the specs repo (code PRs). Its config and specs are read from its default branch
+        type: string
+        default: ""
     secrets:
       HARNESS_APP_ID:
         required: true
@@ -45,6 +49,14 @@ jobs:
           private-key: ${{ secrets.HARNESS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
+      - name: Explain a failed App token
+        if: failure() && steps.app.outcome == 'failure'
+        run: |
+          echo "::error::Cannot create the harness App token: HARNESS_APP_ID or HARNESS_APP_PRIVATE_KEY is wrong (G32)."
+          echo "::error::'Invalid keyData' means the key text changed when it was pasted. Set it from the .pem file:"
+          echo "::error::gh secret set HARNESS_APP_PRIVATE_KEY --org $GITHUB_REPOSITORY_OWNER --visibility selected --repos <specs repo>,<code repo> < key.pem"
+          echo "::error::Then run gate.py doctor from the specs repo."
+
       - name: Check out the harness (outside the workspace)
         env:
           TOKEN: ${{ steps.app.outputs.token }}
@@ -58,6 +70,21 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check out the specs repo (code PRs; outside the workspace)
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+          KIND: ${{ inputs.kind }}
+          SPECS_REPO: ${{ inputs.specs_repo }}
+        run: |
+          if [ "$KIND" != "code" ]; then echo "SPECS_DIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"; exit 0; fi
+          if [ -z "$SPECS_REPO" ]; then
+            echo "::error::kind: code needs the specs_repo input: the config (harness-overrides.yaml) and the specs live there (G33)"
+            exit 2
+          fi
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            clone --quiet --depth 1 "https://github.com/$SPECS_REPO.git" "$RUNNER_TEMP/specs"
+          echo "SPECS_DIR=$RUNNER_TEMP/specs" >> "$GITHUB_ENV"
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -69,7 +96,7 @@ jobs:
         run: ${{ inputs.setup_command }}
 
       - name: Config check
-        run: python "$HARNESS_HOME/harness/gates/gate.py" config-check
+        run: python "$HARNESS_HOME/harness/gates/gate.py" config-check --repo "$SPECS_DIR"
 
       - name: Validators
         env:
@@ -79,11 +106,11 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
             python "$HARNESS_HOME/harness/gates/gate.py" ci --kind "${{ inputs.kind }}" \
-              --base "origin/$GITHUB_BASE_REF" --head HEAD --branch "$GITHUB_HEAD_REF" \
+              --repo "$SPECS_DIR" --code-repo "$GITHUB_WORKSPACE" --base "origin/$GITHUB_BASE_REF" --head HEAD --branch "$GITHUB_HEAD_REF" \
               --event pull_request --pr-body-file "$RUNNER_TEMP/pr-body.md"
           else
             base="$BEFORE"
             if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then base="HEAD~1"; fi
             python "$HARNESS_HOME/harness/gates/gate.py" ci --kind "${{ inputs.kind }}" \
-              --base "$base" --head HEAD --branch "$GITHUB_REF_NAME" --event push
+              --repo "$SPECS_DIR" --code-repo "$GITHUB_WORKSPACE" --base "$base" --head HEAD --branch "$GITHUB_REF_NAME" --event push
           fi
