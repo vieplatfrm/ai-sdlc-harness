@@ -294,3 +294,40 @@ def test_respond_reads_role_and_pbi_from_the_branch(env, monkeypatch):  # noqa: 
 def test_replies_file_is_an_agent_file():
     from harness.gates import ops
     assert review.REPLIES_FILE in ops.AGENT_FILES
+
+
+# ---------------------------------------------------------------- runner.agent_runs: local
+
+def test_local_command_per_job():
+    cfg: dict = {}
+    assert steps.local_command(cfg, steps._job("po", 1)) == "harness run --role po --pbi 1"
+    assert steps.local_command(cfg, steps._job("dev", 1, "T-2")) == "harness run --role dev --pbi 1 --task T-2"
+    assert steps.local_command(cfg, steps._job("ba", 1, pr_number=9)) == "harness respond --pr 9"
+    assert steps.local_command(cfg, steps._job("dev", 1, "T-2", 9)) == "harness respond --pr 9 --code"
+
+
+@pytest.mark.parametrize("mode, expect_jobs", [("ci", True), ("local", False)])
+def test_route_starts_no_agent_when_runs_are_local(monkeypatch, tmp_path, capsys, mode, expect_jobs):
+    event = tmp_path / "event.json"
+    event.write_text("{}")
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "issues")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(steps, "load_cfg", lambda: {"runner": {"agent_runs": mode}})
+    monkeypatch.setattr(steps, "route_event", lambda *a, **k: [steps._job("po", 7)])
+    assert steps.main(["route"]) == 0
+    out = capsys.readouterr()
+    matrix = json.loads(out.out.strip().removeprefix("matrix="))
+    assert bool(matrix) is expect_jobs
+    if not expect_jobs:
+        assert "harness run --role po --pbi 7" in summary.read_text()
+
+
+def test_agent_runs_option_is_checked(env):  # noqa: F811
+    cfg = hc.load_config(env["repo"])
+    assert steps.agent_runs(cfg) == "ci"
+    cfg["runner"]["agent_runs"] = "local"
+    assert not any("runner.agent_runs" in e for e in hc.check_config(cfg))
+    cfg["runner"]["agent_runs"] = "cloud"
+    assert any("runner.agent_runs" in e for e in hc.check_config(cfg))

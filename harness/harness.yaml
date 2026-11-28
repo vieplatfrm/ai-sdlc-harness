@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.2.0
+harness_version: 1.3.0
 template_version: 1.1.0
 
 pbi:
@@ -44,6 +44,8 @@ runner:
   retry_limit: 3
   stuck_hours: 24                    # E3 / E5 failure older than this: needs-human
   run_name: "harness pbi-{pbi}-{role}"   # also the concurrency group (E8)
+  agent_runs: ci                     # ci | local: local = CI routes and marks stale, but starts no agent (no LLM cost);
+                                     # people run the printed `harness run` / `harness respond` commands
 
 review:                              # PR discussion: the role agent answers the reviewers of its PR
   discussion: true                   # false: only "changes requested" starts a review run
