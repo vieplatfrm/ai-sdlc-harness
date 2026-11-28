@@ -160,6 +160,11 @@ pushes, secret reads and audit-folder access. Use `harness run` for a role step:
 6. Copy `examples/specs-repo/` and `examples/code-repo/` into those repos. Replace `<org>` and the repo names.
 7. Tag this repo (`v1.1.0`) and pin that tag in every `uses:` and `harness_ref`.
 8. Run `python harness/gates/gate.py doctor` from the specs repo.
+   It also checks that the specs and code repos can call the harness workflows. If the harness
+   repo is private, set Settings → Actions → General → Access to "Accessible from repositories in
+   the organization". Otherwise every run fails as a "workflow file issue" and no job starts. In the
+   code repo, make `develop` the default branch: GitHub runs PR comment triggers with the default
+   branch's workflow.
 
 If the issue repo is not the specs repo, send `repository_dispatch` type `harness-pbi-ready` with
 `client_payload.pbi` from the issue repo when the `ready` label is added.

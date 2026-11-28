@@ -242,7 +242,7 @@ def cmd_config_check(args) -> int:
 def cmd_doctor(args) -> int:
     from harness.gates import doctor
     cfg = hc.load_config(args.repo)
-    rows = doctor.run(cfg, _github(args))
+    rows = doctor.run(cfg, _github(args), Path(args.repo))
     for name, status, detail in rows:
         print(f"{status:<5} {name:<14} {detail}")
     return EXIT_NOT_READY if any(s == "FAIL" for _, s, _ in rows) else EXIT_OK
