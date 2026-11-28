@@ -101,15 +101,24 @@ def interpolate(value, env: dict[str, str], missing: set[str]):
     return value
 
 
+CODE_OWNED_KEYS = ("commands", "instructions")   # D13: the code repo owns its coding conventions
+
+
 def load_config(repo_dir: str | Path | None = None, defaults: Path | None = None,
-                env: dict[str, str] | None = None) -> dict:
-    """Harness defaults, then harness-overrides.yaml from the repo (same as CI),
-    then variables from the environment and .env files."""
+                env: dict[str, str] | None = None, code_dir: str | Path | None = None) -> dict:
+    """Harness defaults, then harness-overrides.yaml from the specs repo (same as CI), then the
+    code repo's harness-overrides.yaml for the keys it owns (CODE_OWNED_KEYS, G34), then variables
+    from the environment and .env files."""
     cfg = _read_yaml(defaults or DEFAULTS_FILE)
     if repo_dir is not None:
         override = Path(repo_dir) / OVERRIDES_FILE
         if override.is_file():
             cfg = deep_merge(cfg, _read_yaml(override))
+    if code_dir is not None and (repo_dir is None or Path(code_dir).resolve() != Path(repo_dir).resolve()):
+        code_override = Path(code_dir) / OVERRIDES_FILE
+        if code_override.is_file():
+            owned = {k: v for k, v in (_read_yaml(code_override) or {}).items() if k in CODE_OWNED_KEYS}
+            cfg = deep_merge(cfg, owned)
     missing: set[str] = set()
     cfg = interpolate(cfg, config_vars(repo_dir) if env is None else env, missing)
     if missing:

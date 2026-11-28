@@ -96,7 +96,7 @@ jobs:
         run: ${{ inputs.setup_command }}
 
       - name: Config check
-        run: python "$HARNESS_HOME/harness/gates/gate.py" config-check --repo "$SPECS_DIR"
+        run: python "$HARNESS_HOME/harness/gates/gate.py" config-check --repo "$SPECS_DIR" --code-repo "$GITHUB_WORKSPACE"
 
       - name: Validators
         env:

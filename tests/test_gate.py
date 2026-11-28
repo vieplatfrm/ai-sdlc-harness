@@ -185,6 +185,9 @@ def test_ci_code_pr_reads_config_from_the_specs_repo(specs_repo, tmp_path):
     code.mkdir()
     git(code, "init", "-q", "-b", "develop")
     (code / "README.md").write_text("code\n")
+    # G34: the code repo owns its commands; `repos` is not a code-owned key and is ignored
+    (code / "harness-overrides.yaml").write_text(
+        "commands:\n  lint:\n    - 'true'\n  tests:\n    - 'true'\nrepos:\n  specs: evil/specs\n")
     git(code, "add", ".")
     git(code, "commit", "-q", "-m", "chore: init")
     git(code, "checkout", "-q", "-b", "chore/readme")
@@ -193,8 +196,5 @@ def test_ci_code_pr_reads_config_from_the_specs_repo(specs_repo, tmp_path):
     args = ["ci", "--kind", "code", "--repo", str(specs_repo), "--code-repo", str(code),
             "--base", "develop", "--branch", "chore/readme", "--event", "pull_request"]
     proc = subprocess.run(GATE + args, capture_output=True, text=True)
-    out = proc.stdout + proc.stderr
-    # The config loaded (no usage error), and lint and tests ran in the code repo: they fail here
-    # only because this code repo is empty.
-    assert proc.returncode == 1, out  # 2 would be a usage or config error
-    assert "code:lint+tests" in out and str(code / "package.json") in out
+    # The config loaded from the specs repo, and lint and tests are the code repo's own commands.
+    assert proc.returncode == 0, proc.stdout + proc.stderr

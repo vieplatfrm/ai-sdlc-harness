@@ -18,7 +18,7 @@ each arrow = human merge ─▶ entry gate (E1–E8) ─▶ role agent ─▶ ex
 | `agents/` | One agent per role (`sdlc-harness:po` ... `sdlc-harness:qe2`) |
 | `skills/` | Shared skills: `pbi`, `open-question`, `pr-description`, `self-check`, `diagram`, `commit-style`, `trace-ids` |
 | `hooks/hooks.json` | Governance hooks → `harness/hooks/*.py` |
-| `harness/harness.yaml` | Defaults. A repo overrides them in `harness-overrides.yaml` |
+| `harness/harness.yaml` | Defaults. The specs repo overrides them in `harness-overrides.yaml`. The code repo's `harness-overrides.yaml` sets only `commands` and `instructions` (its coding conventions, D13) |
 | `harness/gates/gate.py` | Gate CLI: `entry`, `exit`, `pr`, `ci`, `scope`, `stamp`, `stale`, `next`, `config-check`, `doctor` |
 | `harness/validators/` | Deterministic validators (template, STE, budgets, questions, Gherkin, ISO 29148/25010, 4+1, ASVS, trace, diagrams, commits, PR) |
 | `harness/templates/`, `harness/instructions/` | Artifact templates and the instruction catalog (section 7) |

@@ -92,7 +92,7 @@ def current_run(data: dict | None = None, create: bool = False) -> Run:
 
 
 def load_cfg(run: Run) -> dict:
-    return hc.load_config(run.specs_dir or run.cwd)
+    return hc.load_config(run.specs_dir or run.cwd, code_dir=run.code_dir)
 
 
 def input_hash(obj) -> str:

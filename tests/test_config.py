@@ -80,3 +80,24 @@ def test_overrides_replace_variables_before_interpolation(tmp_path, monkeypatch)
     monkeypatch.delenv("REPO_AUDIT")
     (tmp_path / "harness-overrides.yaml").write_text("audit:\n  git_repo:\n    repo: acme/audit\n")
     assert hc.load_config(tmp_path)["audit"]["git_repo"]["repo"] == "acme/audit"
+
+
+def test_code_repo_overrides_only_its_own_keys(tmp_path):
+    """G34 (D13): the code repo sets commands and instructions; nothing else."""
+    from harness import config as hc
+    specs, code = tmp_path / "specs", tmp_path / "code"
+    specs.mkdir()
+    code.mkdir()
+    (specs / "harness-overrides.yaml").write_text("commands:\n  tests:\n    - specs-test\n")
+    (code / "harness-overrides.yaml").write_text(
+        "commands:\n  lint:\n    - npx eslint .\ninstructions:\n  coding:\n    - javascript\n"
+        "repos:\n  specs: evil/specs\n")
+    env = {"GITHUB_ORG": "acme", "REPO_SPEC": "specs", "REPO_CODE": "code", "REPO_AUDIT": "audit",
+           "REPO_PBI": "specs"}
+    base = hc.load_config(specs, env=env)
+    cfg = hc.load_config(specs, env=env, code_dir=code)
+    assert cfg["commands"]["lint"] == ["npx eslint ."]
+    assert cfg["commands"]["tests"] == ["specs-test"]           # not set by the code repo: kept
+    assert cfg["instructions"]["coding"] == ["javascript"]
+    assert cfg["repos"]["specs"] == base["repos"]["specs"]      # not a code-owned key
+    assert hc.load_config(specs, env=env, code_dir=specs) == base

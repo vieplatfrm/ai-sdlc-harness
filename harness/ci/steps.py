@@ -40,7 +40,7 @@ def specs_dir() -> Path:
 
 
 def load_cfg() -> dict:
-    return hc.load_config(specs_dir())
+    return hc.load_config(specs_dir(), code_dir=env_path("HARNESS_CODE_DIR"))
 
 
 def step_from_args(args) -> rs.Step:

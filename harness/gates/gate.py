@@ -36,7 +36,7 @@ class UsageError(Exception):
 
 
 def _load(args) -> dict:
-    cfg = hc.load_config(args.repo)
+    cfg = hc.load_config(args.repo, code_dir=getattr(args, "code_repo", None))
     errors = hc.check_config(cfg)
     if errors:
         raise hc.ConfigError("config check failed:\n  " + "\n  ".join(errors))
@@ -232,7 +232,7 @@ def cmd_ci(args) -> int:
 
 
 def cmd_config_check(args) -> int:
-    cfg = hc.load_config(args.repo)
+    cfg = hc.load_config(args.repo, code_dir=args.code_repo)
     errors = hc.check_config(cfg)
     for e in errors:
         print(f"FAIL  {e}")
@@ -332,6 +332,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_ci)
 
     sp = common(sub.add_parser("config-check", help="check harness.yaml + overrides"), role=False, pbi=False)
+    sp.add_argument("--code-repo", help="code repo folder: its overrides for commands and instructions")
     sp.set_defaults(fn=cmd_config_check)
 
     sp = common(sub.add_parser("doctor", help="check the GitHub setup"), role=False, pbi=False)
