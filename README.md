@@ -78,8 +78,14 @@ harness status --pbi 1                            # artifact, status, PR and gat
 harness clean                                     # remove kept worktrees of finished runs
 ```
 
-**Git is the runner's job.** A local run never switches your clone or touches your uncommitted changes. It
-fetches `origin` and works in its own worktrees under `~/.harness/work/<run_id>/`:
+**Git is the runner's job.** The instruction `instructions.workspace` in `harness.yaml` chooses how:
+
+| `workspace` | What a local run does |
+|---|---|
+| `worktree` (default) | Never switches your clone or touches your changes. Works in its own worktrees under `instructions.workspace_dir` (`~/.harness/work/<run_id>/`), made from `origin`. |
+| `in-place` | Stops if your clone has uncommitted changes. Switches it to the work branch, runs, then switches back (also after a failed run; its leftover files go to a named stash). |
+
+CI always works in its fresh checkout. With `worktree`:
 
 | Role | `specs/` worktree | `code/` worktree |
 |---|---|---|

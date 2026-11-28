@@ -622,6 +622,7 @@ Each instruction file has four parts: **Rule** (short, for the agent), **Templat
 | Commits | `conventional` | on | Dev | `commit-msg` hook, size guard, CI |
 | Coding | `csharp`, `javascript` | both | Dev | `dotnet format --verify-no-changes` + Roslyn analyzers. `eslint` + `prettier --check`. |
 | Branching | `gitflow` | on | Dev | Branch guard (section 9) |
+| Workspace | `worktree`, `in-place` | `worktree` | All | The runner makes the worktree or switches the clone and back. CI uses its checkout in place. |
 
 **Length budgets.** Defaults are below. Every value can be changed in `harness.yaml`, in `harness-overrides.yaml`, or for one section in a template's front matter.
 
@@ -654,6 +655,7 @@ harness/instructions/
   commits/       conventional.md
   coding/        csharp.md  javascript.md
   branching/     gitflow.md
+  workspace/     worktree.md  in-place.md
 ```
 
 ---

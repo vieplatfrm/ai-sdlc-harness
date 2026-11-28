@@ -46,6 +46,7 @@ def _read_yaml(path: Path) -> dict:
 
 
 DOTENV = ".env"
+WORKSPACE_OPTIONS = ("worktree", "in-place")   # instructions.workspace; the first one is the default
 _DOTENV_LINE = re.compile(r"^\s*(?:export\s+|\$)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 _VAR_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*)|(\$))")
 
@@ -290,4 +291,7 @@ def check_config(cfg: dict) -> list[str]:
                 if rule.get(key) not in produced_before:
                     errors.append(f"roles.{role}.entry_trace: '{rule.get(key)}' is not produced "
                                   "by an earlier role")
+    workspace = (cfg.get("instructions") or {}).get("workspace", WORKSPACE_OPTIONS[0])
+    if workspace not in WORKSPACE_OPTIONS:
+        errors.append(f"instructions.workspace: '{workspace}' is not one of: {', '.join(WORKSPACE_OPTIONS)}")
     return errors

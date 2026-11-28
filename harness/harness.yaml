@@ -44,7 +44,6 @@ runner:
   retry_limit: 3
   stuck_hours: 24                    # E3 / E5 failure older than this: needs-human
   run_name: "harness pbi-{pbi}-{role}"   # also the concurrency group (E8)
-  local_work_dir: ~/.harness/work/   # local runs: one git worktree per run, your clone is not switched
 
 models:
   default: standard
@@ -299,6 +298,8 @@ instructions:
     - csharp
     - javascript
   branching: gitflow
+  workspace: worktree                # worktree | in-place: where a local run works (CI: always in place)
+  workspace_dir: ~/.harness/work/    # worktree only: one folder per run
 
 # Commands for the code validators (lint, tests) and the PostToolUse formatter.
 # The code repo sets these in harness-overrides.yaml.
