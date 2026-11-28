@@ -1,0 +1,82 @@
+import copy
+import os
+
+from harness import config as hc
+
+
+def test_default_config_is_valid(cfg):
+    assert hc.check_config(cfg) == []
+
+
+def test_config_rejects_input_that_no_role_outputs(cfg):
+    bad = copy.deepcopy(cfg)
+    bad["roles"]["sa"]["inputs"] = ["requirements.md", "missing.md"]
+    errors = hc.check_config(bad)
+    assert any("missing.md" in e and "not an output of an earlier role" in e for e in errors)
+
+
+def test_config_rejects_input_from_a_later_role(cfg):
+    bad = copy.deepcopy(cfg)
+    bad["roles"]["ba"]["inputs"] = ["plan.md"]
+    assert any("plan.md" in e for e in hc.check_config(bad))
+
+
+def test_config_rejects_two_writers_of_one_path(cfg):
+    bad = copy.deepcopy(cfg)
+    bad["roles"]["tl"]["outputs"][0]["path"] = "specs/{pbi}/solution.md"
+    assert any("also written by role 'sa'" in e for e in hc.check_config(bad))
+
+
+def test_config_rejects_unknown_validator_and_template(cfg):
+    bad = copy.deepcopy(cfg)
+    bad["roles"]["po"]["outputs"][0]["validators"] = ["nope"]
+    bad["roles"]["po"]["outputs"][0]["template"] = "nope"
+    errors = hc.check_config(bad)
+    assert any("unknown validator 'nope'" in e for e in errors)
+    assert any("template 'nope' not found" in e for e in errors)
+
+
+def test_overrides_merge_maps_and_replace_lists(tmp_path):
+    (tmp_path / "harness-overrides.yaml").write_text(
+        "budgets:\n  section_lines: 20\ncommands:\n  lint:\n    - npm run lint\n")
+    cfg = hc.load_config(tmp_path)
+    assert cfg["budgets"]["section_lines"] == 20
+    assert cfg["budgets"]["summary_lines"] == 3          # kept from defaults
+    assert cfg["commands"]["lint"] == ["npm run lint"]  # list replaced
+
+
+def test_path_guard_patterns(cfg):
+    assert hc.allowed_write(cfg, "sa", "specs/123/solution.md", "123")
+    assert hc.allowed_write(cfg, "sa", "specs/123/adr/ADR-02.md", "123")
+    assert not hc.allowed_write(cfg, "sa", "specs/123/plan.md", "123")
+    assert not hc.allowed_write(cfg, "sa", "specs/124/solution.md", "123")
+    assert hc.allowed_write(cfg, "dev", "src/auth/lock.cs", "123", "T-01")
+
+
+def test_producers_and_consumers(cfg):
+    assert hc.producer_of(cfg, "plan.md") == "tl"
+    assert set(hc.consumers_of(cfg, "plan.md")) == {"qe1", "dev", "qe2"}
+
+
+def test_variables_from_env_and_dotenv(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("# comment\n$REPO_SPEC=from-dotenv\nexport REPO_CODE='quoted'\n")
+    monkeypatch.delenv("REPO_SPEC")
+    monkeypatch.delenv("REPO_CODE")
+    cfg = hc.load_config(tmp_path)
+    assert cfg["repos"]["specs"] == "example-org/from-dotenv"   # $GITHUB_ORG from the environment
+    assert cfg["repos"]["code"] == "example-org/quoted"
+
+
+def test_variable_forms_and_missing():
+    missing = set()
+    env = {"A": "x"}
+    assert hc.interpolate("$A/${A}/${B:-d}/$$A", env, missing) == "x/x/d/$A"
+    assert not missing
+    hc.interpolate({"k": ["$NOPE"]}, env, missing)
+    assert missing == {"NOPE"}
+
+
+def test_overrides_replace_variables_before_interpolation(tmp_path, monkeypatch):
+    monkeypatch.delenv("REPO_AUDIT")
+    (tmp_path / "harness-overrides.yaml").write_text("audit:\n  git_repo:\n    repo: acme/audit\n")
+    assert hc.load_config(tmp_path)["audit"]["git_repo"]["repo"] == "acme/audit"

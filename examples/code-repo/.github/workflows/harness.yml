@@ -1,0 +1,54 @@
+# Copy to the code repo as .github/workflows/harness.yml.
+name: harness
+
+on:
+  pull_request:
+    branches:
+      - develop
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - closed
+  push:
+    branches:
+      - develop
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'push' || github.event.action != 'closed'
+    uses: <org>/ai-sdlc-harness/.github/workflows/validate.yml@v1.1.0
+    with:
+      kind: code
+      harness_repo: <org>/ai-sdlc-harness
+      harness_ref: v1.1.0
+      setup_command: ""            # for example: dotnet restore && npm ci
+    secrets: inherit
+
+  # A merged task PR may complete the QE-2 join (E7). Tell the specs repo.
+  notify-specs:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'closed' &&
+      github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'feature/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: App token (specs repo)
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.HARNESS_APP_ID }}
+          private-key: ${{ secrets.HARNESS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: <specs-repo>
+      - name: Dispatch harness-code-merged
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          pbi="$(printf '%s' "$BRANCH" | sed -E 's#^feature/([^-]+)-(T-?[0-9]+)$#\1#')"
+          task="$(printf '%s' "$BRANCH" | sed -E 's#^feature/([^-]+)-(T-?[0-9]+)$#\2#')"
+          gh api "repos/<org>/<specs-repo>/dispatches" \
+            -f event_type=harness-code-merged -f "client_payload[pbi]=$pbi" -f "client_payload[task]=$task"

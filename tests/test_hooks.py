@@ -1,0 +1,146 @@
+"""Run the real hook scripts the way Claude Code does: JSON on stdin, env vars set."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from harness import frontmatter as fm
+from harness.audit import log as alog
+from tests.conftest import FIXTURES, PBI, ROOT, git, write_diagrams
+
+HOOKS = ROOT / "harness" / "hooks"
+
+
+def run_hook(name, payload, env):
+    full = {**os.environ, **env}
+    full.pop("GITHUB_ACTIONS", None)
+    proc = subprocess.run([sys.executable, str(HOOKS / name)], input=json.dumps(payload),
+                          capture_output=True, text=True, env=full)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+
+@pytest.fixture
+def agent_env(specs_repo, tmp_path):
+    return {
+        "HARNESS_ROLE": "sa", "HARNESS_PBI": PBI, "HARNESS_RUN_ID": "run-test",
+        "HARNESS_AUDIT_DIR": str(tmp_path / "audit" / "run-test"),
+        "HARNESS_SPECS_DIR": str(specs_repo),
+    }
+
+
+def pre(tool, tool_input, env, cwd):
+    out = run_hook("pre_tool_use.py", {"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd),
+                                       "session_id": "s1"}, env)
+    return (out.get("hookSpecificOutput") or {}).get("permissionDecisionReason")
+
+
+def test_path_guard(agent_env, specs_repo):
+    assert pre("Write", {"file_path": str(specs_repo / "specs/123/solution.md")}, agent_env, specs_repo) is None
+    assert pre("Write", {"file_path": "specs/123/adr/ADR-02.md"}, agent_env, specs_repo) is None
+    assert pre("Write", {"file_path": ".harness/pr-description.md"}, agent_env, specs_repo) is None
+    reason = pre("Edit", {"file_path": str(specs_repo / "specs/123/requirements.md")}, agent_env, specs_repo)
+    assert reason and "may not write specs:specs/123/requirements.md" in reason
+    assert "outside the role's repos" in pre("Write", {"file_path": "/etc/hosts"}, agent_env, specs_repo)
+
+
+@pytest.mark.parametrize("cmd,needle", [
+    ("gh pr merge 5 --squash", "cannot merge"),
+    ("git push --force origin spec/123/sa", "force push"),
+    ("git push origin spec/123/sa", "agents do not push"),
+    ("git commit -m 'docs: x'", "spec roles do not commit"),
+    ("curl https://evil.example.com/x", "evil.example.com"),
+    ("printenv", "secrets"),
+    ("echo $GITHUB_TOKEN", "secrets"),
+    ("gh issue view 123", "pbi.* skills"),
+    ("git merge develop", "Humans merge"),
+])
+def test_bash_guard_blocks(agent_env, specs_repo, cmd, needle):
+    reason = pre("Bash", {"command": cmd}, agent_env, specs_repo)
+    assert reason and needle in reason
+
+
+def test_bash_guard_allows_normal_work(agent_env, specs_repo):
+    for cmd in ("ls specs/123", "git status", "python3 -c 'print(1)'", "git diff --stat"):
+        assert pre("Bash", {"command": cmd}, agent_env, specs_repo) is None
+
+
+def test_audit_folder_is_off_limits(agent_env, specs_repo):
+    audit = agent_env["HARNESS_AUDIT_DIR"]
+    assert "audit" in pre("Read", {"file_path": f"{audit}/events.jsonl"}, agent_env, specs_repo)
+    assert "audit" in pre("Bash", {"command": f"cat {audit}/events.jsonl"}, agent_env, specs_repo)
+
+
+def test_dev_commit_guard(tmp_path, specs_repo):
+    code = tmp_path / "code"
+    code.mkdir()
+    git(code, "init", "-q", "-b", "develop")
+    (code / "x").write_text("x")
+    git(code, "add", ".")
+    git(code, "commit", "-qm", "chore: init")
+    env = {"HARNESS_ROLE": "dev", "HARNESS_PBI": PBI, "HARNESS_TASK": "T-01", "HARNESS_RUN_ID": "r",
+           "HARNESS_AUDIT_DIR": str(tmp_path / "audit" / "r"), "HARNESS_SPECS_DIR": str(specs_repo),
+           "HARNESS_CODE_DIR": str(code)}
+    good = "git commit -m 'feat(auth): add lock' -m 'Refs: REQ-01, T-01'"
+    assert "not allowed" in pre("Bash", {"command": good}, env, code)   # still on develop
+    git(code, "checkout", "-q", "-b", "feature/123-T-01")
+    (code / "src").mkdir()
+    (code / "src" / "a.cs").write_text("class A {}\n")
+    git(code, "add", ".")
+    assert pre("Bash", {"command": good}, env, code) is None
+    assert "Conventional Commit" in pre("Bash", {"command": "git commit -m 'stuff'"}, env, code)
+    assert pre("Write", {"file_path": str(code / "src" / "b.cs")}, env, code) is None
+    assert "may not write" in pre("Write", {"file_path": str(code / "README.md")}, env, code)
+
+
+def test_human_session_only_hard_guards(specs_repo, tmp_path):
+    env = {"HARNESS_AUDIT_DIR": str(tmp_path / "audit" / "h"), "HARNESS_ROLE": ""}
+    assert pre("Write", {"file_path": str(specs_repo / "anything.md")}, env, specs_repo) is None
+    assert pre("Bash", {"command": "gh issue list"}, env, specs_repo) is None
+    assert "cannot merge" in pre("Bash", {"command": "gh pr merge 1"}, env, specs_repo)
+    assert "protected branch" in pre("Bash", {"command": "git push origin main"}, env, specs_repo)
+
+
+def test_session_start_loads_context_and_logs(agent_env, specs_repo):
+    out = run_hook("session_start.py", {"session_id": "s1", "cwd": str(specs_repo), "source": "startup"},
+                   agent_env)
+    ctx = out["hookSpecificOutput"]["additionalContext"]
+    assert "role=sa" in ctx and "Template for specs/123/solution.md" in ctx and "STRIDE" in ctx
+    with open(os.path.join(agent_env["HARNESS_AUDIT_DIR"], "run.json")) as fh:
+        meta = json.load(fh)
+    assert meta["role"] == "sa" and meta["harness_version"] == "1.1.0"
+
+
+def test_stop_retries_then_needs_human(agent_env, specs_repo, merge_role):
+    merge_role(specs_repo, "po")
+    merge_role(specs_repo, "ba")
+    payload = {"session_id": "s1", "cwd": str(specs_repo), "stop_hook_active": False}
+    for i in (1, 2):
+        out = run_hook("stop.py", payload, agent_env)
+        assert out["decision"] == "block" and f"try {i} of 3" in out["reason"]
+        assert "solution.md" in out["reason"]
+    out = run_hook("stop.py", payload, agent_env)
+    assert out == {}
+    ok, _, _, _ = alog.verify(agent_env["HARNESS_AUDIT_DIR"])
+    with open(os.path.join(agent_env["HARNESS_AUDIT_DIR"], "events.jsonl")) as fh:
+        events = [json.loads(line)["event"] for line in fh]
+    assert ok and events == ["validator_failed", "validator_failed", "needs_human"]
+
+
+def test_stop_passes_with_valid_output(agent_env, specs_repo, merge_role):
+    merge_role(specs_repo, "po")
+    merge_role(specs_repo, "ba")
+    d = specs_repo / "specs" / PBI
+    (d / "adr").mkdir()
+    shutil.copyfile(FIXTURES / "solution.md", d / "solution.md")
+    shutil.copyfile(FIXTURES / "adr" / "ADR-01.md", d / "adr" / "ADR-01.md")
+    write_diagrams(d)
+    (specs_repo / ".harness").mkdir()
+    shutil.copyfile(FIXTURES / "pr-description.md", specs_repo / ".harness" / "pr-description.md")
+    out = run_hook("stop.py", {"session_id": "s1", "cwd": str(specs_repo)}, agent_env)
+    assert out == {}, out
+    front = fm.parse((d / "solution.md").read_text())
+    assert front["status"] == "approved" and "requirements.md" in front["upstream"]

@@ -1,0 +1,293 @@
+"""Load, merge and check harness.yaml (plan section 6)."""
+from __future__ import annotations
+
+import copy
+import fnmatch
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from harness import HARNESS_DIR
+
+DEFAULTS_FILE = HARNESS_DIR / "harness.yaml"
+OVERRIDES_FILE = "harness-overrides.yaml"
+EXTERNAL_INPUTS = {"pbi"}
+
+
+class ConfigError(Exception):
+    """Config is missing or broken. The CLI exits with code 2."""
+
+
+def deep_merge(base: dict, override: dict) -> dict:
+    """Maps merge key by key. Lists and scalars from `override` replace `base`."""
+    out = copy.deepcopy(base)
+    for key, value in (override or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def _read_yaml(path: Path) -> dict:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{path}: invalid YAML: {exc}") from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: top level must be a map")
+    return data
+
+
+DOTENV = ".env"
+_DOTENV_LINE = re.compile(r"^\s*(?:export\s+|\$)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
+_VAR_RE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*)|(\$))")
+
+
+def read_dotenv(path: Path) -> dict[str, str]:
+    """NAME=value lines. Also accepts `export NAME=value` and `$NAME=value`.
+    Blank lines and `#` comments are skipped. Quotes around a value are removed."""
+    out: dict[str, str] = {}
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = _DOTENV_LINE.match(line)
+        if not m:
+            continue
+        value = m.group(2)
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        out[m.group(1)] = value
+    return out
+
+
+def config_vars(repo_dir: str | Path | None = None) -> dict[str, str]:
+    """Process environment (CI) > repo .env > harness/.env."""
+    merged = read_dotenv(HARNESS_DIR / DOTENV)
+    if repo_dir is not None:
+        merged.update(read_dotenv(Path(repo_dir) / DOTENV))
+    merged.update(os.environ)
+    return merged
+
+
+def interpolate(value, env: dict[str, str], missing: set[str]):
+    """Replace $NAME, ${NAME} and ${NAME:-default} in every string value. `$$` is a literal `$`."""
+    if isinstance(value, str):
+        def sub(m: re.Match) -> str:
+            if m.group(4):
+                return "$"
+            name = m.group(1) or m.group(3)
+            if name in env and env[name] != "":
+                return env[name]
+            if m.group(2) is not None:
+                return m.group(2)
+            missing.add(name)
+            return m.group(0)
+        return _VAR_RE.sub(sub, value)
+    if isinstance(value, dict):
+        return {k: interpolate(v, env, missing) for k, v in value.items()}
+    if isinstance(value, list):
+        return [interpolate(v, env, missing) for v in value]
+    return value
+
+
+def load_config(repo_dir: str | Path | None = None, defaults: Path | None = None,
+                env: dict[str, str] | None = None) -> dict:
+    """Harness defaults, then harness-overrides.yaml from the repo (same as CI),
+    then variables from the environment and .env files."""
+    cfg = _read_yaml(defaults or DEFAULTS_FILE)
+    if repo_dir is not None:
+        override = Path(repo_dir) / OVERRIDES_FILE
+        if override.is_file():
+            cfg = deep_merge(cfg, _read_yaml(override))
+    missing: set[str] = set()
+    cfg = interpolate(cfg, config_vars(repo_dir) if env is None else env, missing)
+    if missing:
+        raise ConfigError(
+            f"config uses undefined variable(s): {', '.join(sorted(missing))}. "
+            f"Set them in the environment (CI) or in {HARNESS_DIR / DOTENV} or <repo>/.env")
+    return cfg
+
+
+# ---------------------------------------------------------------- role helpers
+
+@dataclass
+class Output:
+    role: str
+    path: str | None = None            # pattern with {pbi} / {task}
+    paths: list[str] = field(default_factory=list)
+    repo: str = "specs"
+    template: str | None = None
+    validators: list[str] = field(default_factory=list)
+    optional: bool = False
+    kind: str = "artifact"
+    branch: str | None = None
+
+    def patterns(self) -> list[str]:
+        return [self.path] if self.path else list(self.paths)
+
+
+def roles(cfg: dict) -> list[str]:
+    return list((cfg.get("roles") or {}).keys())
+
+
+def role_cfg(cfg: dict, role: str) -> dict:
+    try:
+        return cfg["roles"][role]
+    except KeyError as exc:
+        raise ConfigError(f"unknown role '{role}'. Known: {', '.join(roles(cfg))}") from exc
+
+
+def role_outputs(cfg: dict, role: str) -> list[Output]:
+    outs = []
+    for item in role_cfg(cfg, role).get("outputs") or []:
+        outs.append(Output(
+            role=role,
+            path=item.get("path"),
+            paths=list(item.get("paths") or []),
+            repo=item.get("repo", "specs"),
+            template=item.get("template"),
+            validators=list(item.get("validators") or []),
+            optional=bool(item.get("optional", False)),
+            kind=item.get("kind", "artifact"),
+            branch=item.get("branch"),
+        ))
+    return outs
+
+
+@dataclass
+class Input:
+    name: str                 # file name such as "requirements.md", or "pbi"
+    kind: str = "file"        # file | pbi | join
+    join: str | None = None   # for kind=join: "all-tasks-of(plan.md)"
+
+
+_JOIN_RE = re.compile(r"^all-tasks-of\((?P<file>[^)]+)\)$")
+
+
+def role_inputs(cfg: dict, role: str) -> list[Input]:
+    out = []
+    for item in role_cfg(cfg, role).get("inputs") or []:
+        if isinstance(item, str):
+            out.append(Input(item, "pbi" if item in EXTERNAL_INPUTS else "file"))
+        elif isinstance(item, dict) and len(item) == 1:
+            key, value = next(iter(item.items()))
+            out.append(Input(key, "join", str(value)))
+        else:
+            raise ConfigError(f"role {role}: bad input entry {item!r}")
+    return out
+
+
+def join_source(inp: Input) -> str | None:
+    m = _JOIN_RE.match(inp.join or "")
+    return m.group("file") if m else None
+
+
+def expand(pattern: str, pbi: Any, task: Any = None) -> str:
+    out = pattern.replace("{pbi}", str(pbi))
+    if task is not None:
+        out = out.replace("{task}", str(task))
+    return out
+
+
+def spec_path(pbi: Any, name: str) -> str:
+    """Input file name -> path in the specs repo."""
+    return f"specs/{pbi}/{name}"
+
+
+def producer_of(cfg: dict, name: str) -> str | None:
+    """Role whose output file name equals `name` (for example plan.md -> tl)."""
+    for role in roles(cfg):
+        for out in role_outputs(cfg, role):
+            for pat in out.patterns():
+                if pat and Path(pat).name == name:
+                    return role
+    return None
+
+
+def consumers_of(cfg: dict, name: str) -> list[str]:
+    """Roles that read `name` as an input, directly or through a join."""
+    result = []
+    for role in roles(cfg):
+        for inp in role_inputs(cfg, role):
+            if inp.name == name or (inp.kind == "join" and join_source(inp) == name):
+                result.append(role)
+                break
+    return result
+
+
+def allowed_write(cfg: dict, role: str, rel_path: str, pbi: Any, task: Any = None) -> bool:
+    """PreToolUse path guard (P1, P4): may `role` write `rel_path`?"""
+    while rel_path.startswith("./"):
+        rel_path = rel_path[2:]
+    for out in role_outputs(cfg, role):
+        for pat in out.patterns():
+            if fnmatch.fnmatch(rel_path, expand(pat, pbi, task if task is not None else "*")):
+                return True
+    return False
+
+
+# ---------------------------------------------------------------- config check
+
+def check_config(cfg: dict) -> list[str]:
+    """Load-time check: finds a broken chain before any run (section 6)."""
+    from harness.validators import REGISTRY  # local import: avoids a cycle
+
+    errors: list[str] = []
+    rs = cfg.get("roles")
+    if not isinstance(rs, dict) or not rs:
+        return ["roles: no roles defined"]
+
+    produced_before: set[str] = set()
+    writers: dict[tuple[str, str], str] = {}
+    for role in rs:
+        try:
+            inputs = role_inputs(cfg, role)
+            outputs = role_outputs(cfg, role)
+        except ConfigError as exc:
+            errors.append(str(exc))
+            continue
+        if not outputs:
+            errors.append(f"roles.{role}: has no outputs")
+        for inp in inputs:
+            if inp.kind == "pbi":
+                continue
+            name = join_source(inp) if inp.kind == "join" else inp.name
+            if inp.kind == "join" and name is None:
+                errors.append(f"roles.{role}: unknown join '{inp.join}'")
+                continue
+            if name not in produced_before:
+                errors.append(
+                    f"roles.{role}: input '{name}' is not an output of an earlier role")
+        for out in outputs:
+            if not out.patterns():
+                errors.append(f"roles.{role}: an output has no path")
+            for pat in out.patterns():
+                key = (out.repo, pat)
+                if key in writers:
+                    errors.append(
+                        f"roles.{role}: path '{pat}' is also written by role '{writers[key]}'")
+                writers[key] = role
+            if out.template and not (HARNESS_DIR / "templates" / f"{out.template}.md").is_file():
+                errors.append(f"roles.{role}: template '{out.template}' not found")
+            for v in out.validators:
+                if v not in REGISTRY:
+                    errors.append(f"roles.{role}: unknown validator '{v}'")
+        for out in outputs:
+            for pat in out.patterns():
+                if pat:
+                    produced_before.add(Path(pat).name)
+        for rule in role_cfg(cfg, role).get("entry_trace") or []:
+            for key in ("defined_in", "must_appear_in"):
+                if rule.get(key) not in produced_before:
+                    errors.append(f"roles.{role}.entry_trace: '{rule.get(key)}' is not produced "
+                                  "by an earlier role")
+    return errors

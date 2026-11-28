@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "sdlc-harness": {
+      "source": {
+        "source": "github",
+        "repo": "<org>/ai-sdlc-harness"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "sdlc-harness@sdlc-harness": true
+  }
+}

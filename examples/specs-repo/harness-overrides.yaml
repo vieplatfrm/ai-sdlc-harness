@@ -1,0 +1,16 @@
+# Copy to the specs repo root. Values here override harness/harness.yaml.
+# Maps merge key by key. Lists and scalars replace the default.
+pbi:
+  github:
+    owner: <org>
+    issue_repo: <org>/<repo-with-pbis>
+    project:
+      number: 7
+
+repos:
+  specs: <org>/<specs-repo>
+  code: <org>/<code-repo>
+
+audit:
+  git_repo:
+    repo: <org>/<audit-repo>

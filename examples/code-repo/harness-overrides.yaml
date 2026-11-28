@@ -1,0 +1,20 @@
+# Copy to the code repo root. The code repo owns its coding conventions (D13).
+commands:
+  lint:
+    - dotnet format --verify-no-changes
+    - npx eslint .
+    - npx prettier --check .
+  tests:
+    - dotnet test
+    - npx cucumber-js
+  format_on_edit:
+    ".cs": dotnet format --include {file}
+    ".js": npx prettier --write {file}
+    ".ts": npx prettier --write {file}
+
+instructions:
+  coding:
+    - csharp
+    - javascript
+  security:
+    level: L1                      # L2 for regulated systems (D14)

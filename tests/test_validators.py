@@ -1,0 +1,208 @@
+import datetime as dt
+import shutil
+
+import pytest
+
+from harness import validators as v
+from harness.gates import ops
+from tests.conftest import FIXTURES, PBI, git, write_diagrams
+
+
+def errors(findings):
+    return [str(f) for f in findings if f.severity == v.ERROR]
+
+
+@pytest.mark.parametrize("role", ["po", "ba", "sa", "tl", "qe1"])
+def test_dummy_spec_passes_every_validator(specs_repo, merge_role, cfg, role):
+    """Phase 1 exit check: one dummy spec passes every validator."""
+    order = ["po", "ba", "sa", "tl", "qe1"]
+    for r in order[: order.index(role) + 1]:
+        merge_role(specs_repo, r)
+    reports = ops.exit_gate(cfg, role, PBI, specs_repo, today=dt.date(2030, 1, 1))
+    assert reports, "no outputs checked"
+    bad = {r.path: errors(r.findings) for r in reports if not r.ok}
+    assert bad == {}
+    warnings = [str(f) for r in reports for f in r.findings]
+    assert warnings == []
+
+
+def test_quality_report_passes(specs_repo, merge_role, cfg):
+    for r in ["po", "ba", "sa", "tl", "qe1", "qe2"]:
+        merge_role(specs_repo, r)
+    reports = ops.exit_gate(cfg, "qe2", PBI, specs_repo, today=dt.date(2030, 1, 1))
+    assert all(r.ok for r in reports), [errors(r.findings) for r in reports]
+
+
+def ctx_for(cfg, text, template, tmp_path=None, name="artifact.md"):
+    path = None
+    if tmp_path is not None:
+        path = tmp_path / name
+        path.write_text(text)
+    return v.Context(cfg=cfg, path=path, text=text, template=template, pbi=PBI,
+                     today=dt.date(2030, 1, 1))
+
+
+def test_missing_output_fails(specs_repo, cfg):
+    reports = ops.exit_gate(cfg, "po", PBI, specs_repo)
+    assert reports and not reports[0].ok
+    assert "required output is missing" in str(reports[0].findings[0])
+
+
+def test_question_needs_two_options_and_default(cfg):
+    text = (FIXTURES / "product.md").read_text()
+    text = text.replace("| B. Lock until support resets it | Safest | Many support calls |\n", "")
+    text = text.replace("Default used: A\n", "")
+    found = errors(v.run(["questions"], ctx_for(cfg, text, "product")))
+    assert any("1 option(s)" in f for f in found)
+    assert any("no 'Default used" in f for f in found)
+
+
+def test_missing_template_section_and_placeholder(cfg):
+    text = (FIXTURES / "product.md").read_text().replace("## Value\n", "## Worth\n")
+    text = text.replace("Fewer account takeovers.", "{{value}}")
+    found = errors(v.run(["template"], ctx_for(cfg, text, "product")))
+    assert any("missing section '## Value'" in f for f in found)
+    assert any("placeholder" in f for f in found)
+
+
+def test_na_not_allowed_for_required_section(cfg):
+    text = (FIXTURES / "product.md").read_text()
+    start = text.index("## Problem\n") + len("## Problem\n")
+    end = text.index("## Value")
+    text = text[:start] + "N/A: no problem.\n\n" + text[end:]
+    assert any("cannot be N/A" in f for f in errors(v.run(["template"], ctx_for(cfg, text, "product"))))
+
+
+def test_ste_long_sentence_and_banned_word(cfg):
+    long = " ".join(["word"] * 30) + "."
+    text = f"## Summary\nWe utilize the cache.\n\n## Problem\n{long}\n"
+    found = errors(v.run(["ste"], ctx_for(cfg, text, "product")))
+    assert any("'utilize'" in f for f in found)
+    assert any("30 words" in f for f in found)
+
+
+def test_ste_procedure_limit_is_stricter(cfg):
+    item = " ".join(["word"] * 22) + "."
+    text = f"## Summary\n1. {item}\n\n- {item}\n"
+    found = errors(v.run(["ste"], ctx_for(cfg, text, "product")))
+    assert len(found) == 1 and "(procedure)" in found[0]
+
+
+def test_ste_ignores_code_and_tables(cfg):
+    text = "## Summary\nShort.\n\n```\n" + " ".join(["x"] * 50) + "\n```\n| " + " ".join(["y"] * 50) + " |\n"
+    assert errors(v.run(["ste"], ctx_for(cfg, text, "product"))) == []
+
+
+def test_budget_warns_first_then_fails(cfg):
+    text = "## Summary\n1\n2\n3\n4\n"
+    early = v.Context(cfg=cfg, text=text, template="product", today=dt.date(2026, 12, 1))
+    late = v.Context(cfg=cfg, text=text, template="product", today=dt.date(2026, 12, 12))
+    assert [f.severity for f in v.run(["budget"], early)] == [v.WARN]
+    assert [f.severity for f in v.run(["budget"], late)] == [v.ERROR]
+
+
+def test_budget_summary_first(cfg):
+    found = v.run(["budget"], ctx_for(cfg, "## Problem\nx\n## Summary\ny\n", "product"))
+    assert any("first section must be '## Summary'" in str(f) for f in found)
+
+
+def test_gherkin_scenario_without_req_tag(cfg):
+    text = (FIXTURES / "requirements.md").read_text().replace("  @REQ-02\n", "")
+    found = errors(v.run(["gherkin"], ctx_for(cfg, text, "requirements")))
+    assert any("no @REQ-nn tag" in f for f in found)
+    assert any("REQ-02 has no scenario" in f for f in found)
+
+
+def test_iso29148_vague_word_and_two_statements(cfg):
+    text = (FIXTURES / "requirements.md").read_text().replace(
+        "The system shall show the unlock time",
+        "The system shall quickly show the unlock time and shall log it")
+    found = errors(v.run(["iso29148"], ctx_for(cfg, text, "requirements")))
+    assert any("vague word 'quickly'" in f for f in found)
+    assert any("2 statements" in f for f in found)
+
+
+def test_iso25010_needs_measurable_target(cfg):
+    text = (FIXTURES / "requirements.md").read_text().replace(
+        "| Reliability | The lock state stays after 1 server restart |", "| Reliability | High |")
+    found = errors(v.run(["iso25010"], ctx_for(cfg, text, "requirements")))
+    assert any("'Reliability' has no measurable target" in f for f in found)
+
+
+def test_asvs_version_must_match(cfg):
+    text = (FIXTURES / "solution.md").read_text().replace("v5.0.0-6.3.1", "v4.0.3-2.2.1")
+    found = errors(v.run(["asvs"], ctx_for(cfg, text, "solution-4plus1")))
+    assert any("version 4.0.3" in f for f in found)
+
+
+def test_views_need_diagram_or_na(cfg):
+    text = (FIXTURES / "solution.md").read_text().replace(
+        "![Logical view](diagrams/sa-logical.svg)\n", "")
+    found = errors(v.run(["views"], ctx_for(cfg, text, "solution-4plus1")))
+    assert any("'Logical view' has no diagram" in f for f in found)
+
+
+def test_mermaid_fails_and_old_svg_fails(tmp_path, cfg):
+    write_diagrams(tmp_path)
+    (tmp_path / "diagrams" / "sa-logical.excalidraw").write_text('{"changed": true}')
+    text = ("## Summary\nx\n\n```mermaid\ngraph TD\n```\n\n"
+            "![L](diagrams/sa-logical.svg)\n![M](diagrams/missing.svg)\n")
+    found = errors(v.run(["diagrams"], ctx_for(cfg, text, "solution-4plus1", tmp_path)))
+    assert any("Mermaid" in f for f in found)
+    assert any("older than sa-logical.excalidraw" in f for f in found)
+    assert any("missing.svg" in f for f in found)
+
+
+def test_trace_task_without_req(cfg):
+    text = (FIXTURES / "plan.md").read_text().replace("| REQ-02 | T-02 | S |", "| none | T-02 | S |")
+    found = errors(v.run(["trace"], ctx_for(cfg, text, "plan")))
+    assert found == ["[error] trace: T-03 does not reference any of REQ-nn"]
+
+
+def test_quality_report_must_cover_every_req(tmp_path, cfg):
+    shutil.copyfile(FIXTURES / "requirements.md", tmp_path / "requirements.md")
+    text = (FIXTURES / "quality-report.md").read_text().replace("| REQ-03 | TC-04 | pass | CI run 1 |\n", "")
+    found = errors(v.run(["trace"], ctx_for(cfg, text, "quality-report", tmp_path, "quality-report.md")))
+    assert any("no verdict for REQ-03" in f for f in found)
+
+
+def test_pr_description_valid(cfg):
+    text = (FIXTURES / "pr-description.md").read_text()
+    assert errors(v.run(["pr"], ctx_for(cfg, text, None))) == []
+
+
+def test_pr_description_rejects_file_list_and_missing_intent(cfg):
+    text = (FIXTURES / "pr-description.md").read_text()
+    text = text.replace("## Intent", "## Purpose")
+    text += "\nChanged: src/a.cs src/b.cs src/c.cs src/d.cs src/e.cs src/f.cs\n"
+    found = errors(v.run(["pr"], ctx_for(cfg, text, None)))
+    assert any("missing heading '## Intent'" in f for f in found)
+    assert any("file paths listed" in f for f in found)
+
+
+def test_commit_message_rules(cfg):
+    from harness.validators.code import check_commit_message
+    assert check_commit_message("feat(auth): lock account\n\nRefs: REQ-01, T-01\n", cfg) == []
+    probs = check_commit_message("Added lock\nmore text", cfg)
+    assert any("Conventional Commit" in p for p in probs)
+    assert any("line 2 must be blank" in p for p in probs)
+    assert any("Refs:" in p for p in probs)
+
+
+def test_commits_validator_on_repo(tmp_path, cfg):
+    repo = tmp_path / "code"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "develop")
+    (repo / "a.txt").write_text("a\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "chore: init")
+    git(repo, "checkout", "-q", "-b", "feature/123-T-01")
+    (repo / "b.txt").write_text("b\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "feat(auth): add lock\n\nRefs: REQ-01, T-01")
+    ctx = v.Context(cfg=cfg, code_repo=repo, base="develop", pbi="123", task="T-01")
+    assert errors(v.run(["commits"], ctx)) == []
+    (repo / "c.txt").write_text("c\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "wip")
+    assert any("Conventional Commit" in f for f in errors(v.run(["commits"], ctx)))

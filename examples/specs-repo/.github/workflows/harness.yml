@@ -1,0 +1,85 @@
+# Copy to the specs repo as .github/workflows/harness.yml.
+# Replace <org> and pin the same harness tag in every `uses:` and `harness_ref`.
+name: harness
+
+on:
+  issues:
+    types:
+      - labeled
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  pull_request_review:
+    types:
+      - submitted
+  repository_dispatch:
+    types:
+      - harness-code-merged
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    uses: <org>/ai-sdlc-harness/.github/workflows/validate.yml@v1.1.0
+    with:
+      kind: specs
+      harness_repo: <org>/ai-sdlc-harness
+      harness_ref: v1.1.0
+    secrets: inherit
+
+  route:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.route.outputs.matrix }}
+    steps:
+      - name: App token
+        id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.HARNESS_APP_ID }}
+          private-key: ${{ secrets.HARNESS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: Check out the harness
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          echo "HARNESS_HOME=$RUNNER_TEMP/harness" >> "$GITHUB_ENV"
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            clone --quiet --depth 1 --branch v1.1.0 "https://github.com/<org>/ai-sdlc-harness.git" "$RUNNER_TEMP/harness"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet pyyaml
+      - name: Route (stale propagation, then the next roles)
+        id: route
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token }}
+        run: python "$HARNESS_HOME/harness/ci/steps.py" route >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: route
+    if: needs.route.outputs.matrix != '[]' && needs.route.outputs.matrix != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.route.outputs.matrix) }}
+    uses: <org>/ai-sdlc-harness/.github/workflows/run-role.yml@v1.1.0
+    with:
+      role: ${{ matrix.role }}
+      pbi: ${{ matrix.pbi }}
+      task: ${{ matrix.task }}
+      pr_number: ${{ matrix.pr_number }}
+      harness_repo: <org>/ai-sdlc-harness
+      harness_ref: v1.1.0
+    secrets: inherit
