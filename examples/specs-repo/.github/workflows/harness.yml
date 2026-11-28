@@ -12,16 +12,16 @@ on:
   pull_request:
     branches:
       - main
-  pull_request_review:              # PR discussion: the role agent answers its reviewers
+  pull_request_review: # PR discussion: the role agent answers its reviewers
     types:
       - submitted
-  issue_comment:                    # PR conversation comments (PBI comments are skipped)
+  issue_comment: # PR conversation comments (PBI comments are skipped)
     types:
       - created
   repository_dispatch:
     types:
       - harness-code-merged
-      - harness-review              # reviews of feature/* PRs, sent by the code repo
+      - harness-review # reviews of feature/* PRs, sent by the code repo
 
 permissions:
   contents: read
