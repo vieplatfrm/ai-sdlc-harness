@@ -73,7 +73,8 @@ harness run    --role po --pbi 1                  # one step, end to end, PR ope
 harness run    --role po --pbi 1 --no-pr          # stop after the local commit
 harness run    --role po --pbi 1 --interactive    # watch and step in: a Claude session with the prompt sent
 harness run    --role dev --pbi 1 --task T-01 --code-dir ../code-repo
-harness run    --role ba --pbi 1 --pr-number 7    # rework after "changes requested" on PR #7
+harness respond --pr 7                            # the role agent answers the open review comments on PR #7
+harness respond --pr 4 --code                     # the same for a task PR in the code repo
 harness status --pbi 1                            # artifact, status, PR and gate for every role
 harness clean                                     # remove kept worktrees of finished runs
 ```
@@ -91,12 +92,33 @@ CI always works in its fresh checkout. With `worktree`:
 |---|---|---|
 | po, ba, sa, tl, qe1, qe2 | branch `spec/<pbi>/<role>` from `origin/main` | sa, qe2: `origin/develop`, read only |
 | dev | `origin/main`, read only | branch `feature/<pbi>-<task>` from `origin/develop` |
-| rework (`--pr-number`) | from the PR branch | dev: from the PR branch |
+| review run (`respond`) | from the PR branch | dev: from the PR branch |
 
 After the PR, the worktrees are removed. The work branch stays in your clone (`git switch spec/1/po` to look).
 With `--no-pr` or when a human is needed, the worktree is kept and the summary prints its path. A new run of
 the same step replaces it. If you have the work branch checked out yourself, the run works detached and still
 pushes the branch. In CI the fresh checkouts are used in place.
+
+**The agent answers its reviewers.** Every human review or comment on a harness PR (`spec/<pbi>/<role>`,
+`feature/<pbi>-<task>`) starts a review run of the role that opened it. In CI the specs repo routes
+`pull_request_review` and `issue_comment` events; the code repo forwards its reviews with a `harness-review`
+dispatch. Locally, run `harness respond --pr <n>`.
+
+```
+review / comment ─▶ prepare ──────────────────▶ agent (review-reply skill) ─▶ finish
+                    open items → .harness/      change the outputs where the   replies check, commit and
+                    review.md + review.json     reviewer is right; one reply   push if changed, post one
+                    none: stop, no agent        per item → replies.json        reply per item, in thread
+```
+
+- Open items: unresolved threads whose last comment is by a person, and PR comments or review bodies with no
+  harness reply yet. Approvals, bots and the harness's own replies (marked `<!-- harness:reply-to:… -->`)
+  never count.
+- Each reply has an action: `changed` (with the commit), `answered`, `declined` (reason and one fact) or
+  `question`. It has 5 lines or fewer and follows STE (`gate.py replies` checks it; so do the Stop hook and finish).
+- The agent never posts, resolves threads or gets a token. The runner posts after the push.
+- `review.max_agent_rounds` (default 5) stops a long discussion: `needs-human` and one PR comment.
+  `review.discussion: false` starts a run on "changes requested" only.
 
 Run the stages one by one to see each part. Without `--run-id`, a stage continues the latest unfinished run of
 that role and PBI:

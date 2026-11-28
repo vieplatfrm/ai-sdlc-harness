@@ -1,0 +1,296 @@
+"""PR discussion: open items, the replies check, routing, and a review run end to end."""
+from __future__ import annotations
+
+import json
+import shutil
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+from harness import config as hc
+from harness import review
+from harness import runner
+from harness.ci import steps
+
+from .conftest import PBI, git
+from .test_runner import env, only_run  # noqa: F401  (pytest fixture)
+
+M = review.marker
+
+
+def thread(cid, *bodies, resolved=False, path="specs/123/product.md"):
+    comments = [{"id": cid + i, "body": b, "author": "ann", "author_type": "User",
+                 "created": f"2026-11-28T10:0{i}:00Z"} for i, b in enumerate(bodies)]
+    return {"resolved": resolved, "outdated": False, "path": path, "line": 19, "comments": comments}
+
+
+def conv(cid, body, author_type="User", created="2026-11-28T11:00:00Z"):
+    return {"id": cid, "body": body, "author": "ann", "author_type": author_type, "created": created}
+
+
+# ---------------------------------------------------------------- open items
+
+def test_open_items_keeps_only_what_waits_for_the_agent():
+    data = {
+        "threads": [
+            thread(100, "Is captcha really out?"),                          # open
+            thread(200, "Typo here", resolved=True),                        # resolved
+            thread(300, "Why?", "Because X.\n\n" + M("t300", "r1")),        # last word is the harness
+            thread(400, "Why?", "Because X.\n\n" + M("t400", "r1"), "Not convinced."),  # human again
+        ],
+        "conversation": [
+            conv(500, "Please add a story for admins."),                    # open
+            conv(600, "Done before?"),                                      # answered below
+            conv(700, "> ann: Done before?\n\n**PO agent** (answered): Yes.\n\n" + M("c600", "r1")),
+            conv(800, "ci bot noise", author_type="Bot"),                   # bot
+        ],
+        "reviews": [
+            {"id": 900, "state": "APPROVED", "body": "LGTM", "author_type": "User"},
+            {"id": 901, "state": "CHANGES_REQUESTED", "body": "See comments.", "author_type": "User",
+             "created": "2026-11-28T09:00:00Z"},
+            {"id": 902, "state": "COMMENTED", "body": "", "author_type": "User"},
+        ],
+    }
+    items = review.open_items(data)
+    assert [i["id"] for i in items] == ["r901", "t100", "t400", "c500"]
+    t400 = next(i for i in items if i["id"] == "t400")
+    assert t400["reply_to"] == 400 and [c.get("harness") for c in t400["conversation"]] == [False, True, False]
+    assert "harness:reply-to" not in t400["conversation"][1]["body"]
+    assert review.rounds(data) == 1
+
+
+def test_render_md_shows_ids_and_earlier_replies():
+    items = review.open_items({"threads": [thread(400, "Why?", "Because X.\n\n" + M("t400", "r1"), "No.")]})
+    text = review.render_md(9, items)
+    assert "## t400: thread on `specs/123/product.md` line 19" in text
+    assert "**you (earlier reply):**" in text and "> No." in text
+
+
+# ---------------------------------------------------------------- replies check
+
+@pytest.fixture
+def cfg(specs_repo):
+    return hc.load_config(specs_repo)
+
+
+RV = {"items": [{"id": "t1", "kind": "thread"}, {"id": "c2", "kind": "conversation"}]}
+
+
+def test_replies_pass(cfg):
+    replies = [{"id": "t1", "action": "answered", "body": "Captcha is out of scope. See item 1."},
+               {"id": "c2", "action": "declined", "body": "The PBI names users only. Admins are not in it."}]
+    assert review.check_replies(cfg, RV, replies, changed=False) == []
+
+
+@pytest.mark.parametrize("replies,changed,expect", [
+    (None, False, "is missing"),
+    ("not valid JSON: x", False, "not valid JSON"),
+    ([{"id": "t1", "action": "answered", "body": "Yes."}], False, "item c2: no reply"),
+    ([{"id": "t9", "action": "answered", "body": "Yes."}], False, "unknown item id"),
+    ([{"id": "t1", "action": "maybe", "body": "Yes."}], False, "action must be one of"),
+    ([{"id": "t1", "action": "answered", "body": "\n".join(["Yes."] * 6)}], False, "6 lines, budget 5"),
+    ([{"id": "t1", "action": "changed", "body": "I changed it."}], False, "no change"),
+    ([{"id": "t1", "action": "answered", "body": " ".join(["word"] * 30) + "."}], False, "words"),
+])
+def test_replies_fail(cfg, replies, changed, expect):
+    problems = review.check_replies(cfg, RV, replies, changed)
+    assert any(expect in p for p in problems), problems
+
+
+# ---------------------------------------------------------------- routing
+
+def review_event(state, ref=f"spec/{PBI}/po", body="", sender="User", pr_state="open"):
+    return {"action": "submitted", "sender": {"type": sender},
+            "review": {"state": state, "body": body},
+            "pull_request": {"number": 9, "state": pr_state, "head": {"ref": ref}}}
+
+
+@pytest.mark.parametrize("event,expected", [
+    (review_event("commented"), "po"),
+    (review_event("changes_requested"), "po"),
+    (review_event("approved"), None),
+    (review_event("commented", sender="Bot"), None),
+    (review_event("commented", body="x " + M("t1", "r1")), None),
+    (review_event("commented", ref="topic/foo"), None),
+    (review_event("commented", pr_state="closed"), None),
+    (review_event("commented", ref=f"feature/{PBI}-T-01"), "dev"),
+])
+def test_route_reviews(cfg, event, expected):
+    job = steps.route_review(cfg, "pull_request_review", event)
+    assert (job or {}).get("role") == expected
+    if job:
+        assert job["pr_number"] == "9" and job["pbi"] == PBI
+
+
+def test_route_pr_comments(cfg):
+    def lookup(repo, n):
+        return {"head": {"ref": f"spec/{PBI}/ba"}, "state": "open"}
+    ev = {"action": "created", "sender": {"type": "User"}, "repository": {"full_name": "o/specs"},
+          "issue": {"number": 9, "state": "open", "pull_request": {"url": "u"}},
+          "comment": {"body": "Why two stories?"}}
+    assert steps.route_review(cfg, "issue_comment", ev, lookup) == \
+        {"role": "ba", "pbi": PBI, "task": "", "pr_number": "9"}
+    plain_issue = {**ev, "issue": {"number": 1, "state": "open"}}                # a PBI comment
+    ours = {**ev, "comment": {"body": "ok " + M("c1", "r1")}}
+    for e in (plain_issue, ours):
+        assert steps.route_review(cfg, "issue_comment", e, lookup) is None
+
+
+def test_route_code_repo_dispatch_and_switch_off(cfg):
+    ev = {"action": "harness-review",
+          "client_payload": {"pbi": PBI, "task": "T-01", "pr_number": "4", "state": "commented"}}
+    assert steps.route_event(cfg, Path("."), "repository_dispatch", ev) == \
+        [{"role": "dev", "pbi": PBI, "task": "T-01", "pr_number": "4"}]
+    cfg["review"] = {"discussion": False}
+    assert steps.route_event(cfg, Path("."), "repository_dispatch", ev) == []
+    assert steps.route_review(cfg, "pull_request_review", review_event("commented")) is None
+    assert steps.route_review(cfg, "pull_request_review", review_event("changes_requested"))["role"] == "po"
+
+
+# ---------------------------------------------------------------- a review run, end to end
+
+FAKE_REVIEWER = """#!{python}
+import json, os, sys
+from pathlib import Path
+assert "GITHUB_TOKEN" not in os.environ, "token leaked to the agent"
+Path(os.environ["HARNESS_AUDIT_DIR"], "agent-argv.json").write_text(json.dumps(sys.argv[1:]))
+rv = json.loads(Path(".harness/review.json").read_text())
+edit = os.environ.get("FAKE_EDIT")
+if edit:
+    old, new = edit.split("|")
+    p = Path("specs") / os.environ["HARNESS_PBI"] / "product.md"
+    p.write_text(p.read_text().replace(old, new, 1))
+action = os.environ.get("FAKE_ACTION", "answered")
+Path(".harness/replies.json").write_text(json.dumps(
+    [{{"id": i["id"], "action": action, "body": "The scope section covers this case."}} for i in rv["items"]]))
+print(json.dumps({{"type": "result", "subtype": "success", "num_turns": 2, "total_cost_usd": 0.05}}))
+"""
+
+
+@pytest.fixture
+def pr(env, tmp_path, monkeypatch):  # noqa: F811
+    """A PO PR on origin, a fake reviewer agent, and review data on the fake adapter."""
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    for p in env["audit"].glob("*"):  # only_run() then finds the review run
+        shutil.rmtree(p)
+    fake = tmp_path / "bin" / "claude-reviewer"
+    fake.write_text(FAKE_REVIEWER.format(python=sys.executable))
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("HARNESS_CLAUDE", str(fake))
+    a = env["adapter"]
+    a.calls.clear()
+    a.review = {"state": "open", "url": "https://github.com/o/specs/pull/9",
+                "threads": [thread(100, "Is captcha really out?")],
+                "conversation": [conv(500, "Please name the lock time.")], "reviews": []}
+
+    def pr_review_data(repo, n):
+        a.calls.append(("pr_review_data", repo, str(n)))
+        return a.review
+
+    def reply_thread(repo, n, cid, body):
+        a.calls.append(("reply_thread", cid, body))
+        return "u"
+
+    def comment_pr(repo, n, body):
+        a.calls.append(("comment_pr", body))
+        return "u"
+
+    a.pr_review_data, a.reply_thread, a.comment_pr = pr_review_data, reply_thread, comment_pr
+    return env
+
+
+def review_run(env):  # noqa: F811
+    return runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(env["repo"]), "--offline",
+                        "--pr-number", "9"])
+
+
+def test_review_run_answers_every_item(pr):
+    before = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    assert review_run(pr) == 0
+    ctx = only_run(pr["audit"])
+    assert ctx.stages["finish"]["outcome"] == "replied"
+    argv = json.loads((Path(ctx.audit_dir) / "agent-argv.json").read_text())
+    assert "review-reply skill" in argv[argv.index("-p") + 1]
+
+    calls = pr["adapter"].calls
+    thread_reply = next(c for c in calls if c[0] == "reply_thread")
+    assert thread_reply[1] == 100 and "**PO agent** (answered): The scope" in thread_reply[2]
+    assert M("t100", ctx.run_id) in thread_reply[2]
+    pr_comment = next(c for c in calls if c[0] == "comment_pr")
+    assert pr_comment[1].startswith("> ann: Please name the lock time.")
+    assert M("c500", ctx.run_id) in pr_comment[1]
+    names = [c[0] for c in calls]
+    assert "open_pr" not in names and "link" not in names          # PR description unchanged
+    assert git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip() == before   # nothing to push
+
+    events = [json.loads(x) for x in (Path(ctx.audit_dir) / "events.jsonl").read_text().splitlines()]
+    assert [e["item"] for e in events if e["event"] == "review_reply"] == ["t100", "c500"]
+
+
+def test_review_run_with_a_change_pushes_before_it_replies(pr, monkeypatch):
+    monkeypatch.setenv("FAKE_EDIT", "- Captcha.|- Captcha on the login page.")
+    monkeypatch.setenv("FAKE_ACTION", "changed")
+    assert review_run(pr) == 0
+    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    assert "Captcha on the login page" in git(pr["origin"], "show", f"{head}:specs/{PBI}/product.md")
+    body = next(c for c in pr["adapter"].calls if c[0] == "reply_thread")[2]
+    assert f"(changed, {head[:7]})" in body
+
+
+def test_changed_without_a_change_needs_a_human(pr, monkeypatch):
+    monkeypatch.setenv("FAKE_ACTION", "changed")
+    assert review_run(pr) == 1
+    ctx = only_run(pr["audit"])
+    assert ctx.stages["finish"]["outcome"] == "needs_human"
+    assert "no change" in ctx.stages["finish"]["reason"]
+    assert not [c for c in pr["adapter"].calls if c[0] in ("reply_thread", "comment_pr")]
+
+
+def test_nothing_to_answer_runs_no_agent(pr):
+    pr["adapter"].review = {"state": "open", "threads": [thread(100, "Why?", "Because.\n\n" + M("t100", "r1"))],
+                            "conversation": [], "reviews": []}
+    assert review_run(pr) == 0
+    ctx = only_run(pr["audit"])
+    assert ctx.stages["agent"]["skipped"] == "nothing to answer"
+    assert ctx.stages["finish"]["outcome"] == "nothing_to_answer"
+    assert not (Path(ctx.audit_dir) / "agent-argv.json").exists()
+    assert "get_item" not in [c[0] for c in pr["adapter"].calls]   # the PBI status is not touched
+    assert not pr["work"].exists() or not any(pr["work"].iterdir())
+
+
+def test_round_limit_needs_a_human(pr):
+    pr["adapter"].review["conversation"] += [
+        conv(600 + i, f"ok\n\n{M(f'c{590 + i}', f'run{i}')}", created=f"2026-11-28T08:0{i}:00Z")
+        for i in range(5)]
+    assert review_run(pr) == 1
+    ctx = only_run(pr["audit"])
+    assert ctx.stages["agent"]["skipped"] == "round limit"
+    limit = next(c for c in pr["adapter"].calls if c[0] == "comment_pr")[1]
+    assert "answered PR #9 5 times" in limit and "t100" in limit
+    assert ("set_label", "needs-human", True) in pr["adapter"].calls
+
+
+def test_respond_reads_role_and_pbi_from_the_branch(env, monkeypatch):  # noqa: F811
+    seen = {}
+
+    def fake_run(args):
+        seen.update(vars(args))
+        return 0
+
+    monkeypatch.setattr(runner, "cmd_run", fake_run)
+    monkeypatch.setattr(steps, "lookup_pr", lambda repo, n: {"head": {"ref": f"spec/{PBI}/sa"}, "state": "open"})
+    assert runner.main(["respond", "--pr", "7", "--repo", str(env["repo"])]) == 0
+    assert (seen["role"], seen["pbi"], seen["task"], seen["pr_number"]) == ("sa", PBI, None, "7")
+    monkeypatch.setattr(steps, "lookup_pr",
+                        lambda repo, n: {"head": {"ref": f"feature/{PBI}-T-02"}, "state": "open"})
+    assert runner.main(["respond", "--pr", "4", "--code", "--repo", str(env["repo"])]) == 0
+    assert (seen["role"], seen["task"]) == ("dev", "T-02")
+    monkeypatch.setattr(steps, "lookup_pr", lambda repo, n: {"head": {"ref": "topic/x"}, "state": "open"})
+    assert runner.main(["respond", "--pr", "5", "--repo", str(env["repo"])]) == 2
+
+
+def test_replies_file_is_an_agent_file():
+    from harness.gates import ops
+    assert review.REPLIES_FILE in ops.AGENT_FILES

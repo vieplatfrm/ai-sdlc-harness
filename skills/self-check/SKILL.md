@@ -11,6 +11,9 @@ python3 "$HARNESS_HOME/harness/gates/gate.py" exit --role "$HARNESS_ROLE" --pbi 
 python3 "$HARNESS_HOME/harness/gates/gate.py" pr --file .harness/pr-description.md
 ```
 
+In a review run (`.harness/review.json` exists), also run
+`python3 "$HARNESS_HOME/harness/gates/gate.py" replies`. The PR description is optional then.
+
 For the Developer, add `--task "$HARNESS_TASK" --code-repo . --base origin/develop`.
 
 - Fix every `[error]`. A `[warn]` from the budget check becomes an error after the warning period (D24).

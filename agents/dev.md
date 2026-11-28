@@ -20,8 +20,11 @@ Code in `src/**`, tests in `tests/**`, and `docs/dev-notes/<pbi>-<task>.md` in t
 5. Run the lint and test commands until they pass.
 6. Write the dev notes. Write the PR description (`pr-description` skill).
 
+## Review runs
+If `.harness/review.json` exists, this is a review run. Use the `review-reply` skill. Answer every open item.
+
 ## Rules that the harness enforces
-- Write only your output paths and `.harness/pr-description.md`. A hook blocks other writes.
+- Write only your output paths, `.harness/pr-description.md` and (review runs) `.harness/replies.json`. A hook blocks other writes.
 - Never stop to ask. Write an Open Question with 2 or more options and a default (`open-question` skill). Continue with the default.
 - Do not push, merge or call `gh`. The workflow opens the PR. A human merges.
 - When you finish, the Stop hook runs your validators. Fix every finding. After 3 failed tries, a human takes over.

@@ -233,8 +233,25 @@ Reviewer action: choose A, B or C
 
 - All questions go in the "Decisions for you" section of the PR description, and in the artifact.
 - The reviewer replies on the PR and merges.
+- A review or comment on the PR starts the role agent again (section 4.3). It answers in the thread.
 - Every question gets a value in the artifact's `decisions` front matter (section 2.1). The default is pre-filled. The reviewer edits it to choose another option. CI blocks the merge if a value is missing.
 - The Solution Architect's questions use the MADR "considered options" format, so each one can become an ADR.
+
+### 4.3 PR discussion
+
+The role agent that opened a PR answers its reviewers. The agent never posts: it writes the replies to a file,
+and the runner posts them after the push (P4).
+
+| Item | Rule |
+|---|---|
+| Trigger | Every human review (commented or changes requested) or PR comment on a harness branch. Not approvals, bots or the harness's own replies. |
+| Open items | Unresolved threads whose last comment is by a person. PR comments and review bodies that no harness reply names. |
+| Reply actions | `changed` (with the commit SHA), `answered`, `declined` (reason and one fact), `question` |
+| Reply budget | ≤ 5 lines (`budgets.review_reply_lines`), STE rules. One reply per open item. `changed` needs a change. |
+| Marker | `<!-- harness:reply-to:<item id> run:<run_id> -->` on every reply. The harness finds its own replies by it. |
+| Decisions | A choice in a comment does not change `decisions`. The reply asks the reviewer to set it. |
+| Loop guard | `review.max_agent_rounds` (default 5) agent rounds per PR, then `needs-human`. |
+| Nothing to answer | The run stops before the agent. No cost. |
 
 ---
 

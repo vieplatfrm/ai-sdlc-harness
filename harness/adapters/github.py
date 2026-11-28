@@ -49,6 +49,29 @@ mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
 }
 """
 
+REVIEW_THREADS = """
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          isResolved isOutdated path line
+          comments(first: 100) {
+            nodes { databaseId body createdAt state author { login __typename } }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def _who(node: dict | None) -> tuple[str | None, str | None]:
+    node = node or {}
+    return node.get("login"), node.get("__typename") or node.get("type")
+
 
 class GitHubAdapter(PbiAdapter):
     def __init__(self, cfg: dict, github: GitHub | None = None):
@@ -118,6 +141,53 @@ class GitHubAdapter(PbiAdapter):
 
     def link(self, item_id, url: str, kind: str = "pr") -> None:
         self.comment(item_id, f"Harness {kind}: {url}")
+
+    # ------------------------------------------------------------ PR discussion
+    def pr_review_data(self, repo: str, pr) -> dict:
+        """{state, head, threads, conversation, reviews} for harness.review.open_items."""
+        info = self.gh.get(f"/repos/{repo}/pulls/{pr}") or {}
+        owner, name = repo.split("/")
+        threads, after = [], None
+        while True:
+            data = self.gh.graphql(REVIEW_THREADS, {"owner": owner, "name": name,
+                                                    "number": int(pr), "after": after})
+            page = ((data.get("repository") or {}).get("pullRequest") or {}).get("reviewThreads") or {}
+            for t in page.get("nodes") or []:
+                comments = []
+                for c in (t.get("comments") or {}).get("nodes") or []:
+                    if c.get("state") == "PENDING":  # an unsubmitted review: not visible to others yet
+                        continue
+                    login, kind = _who(c.get("author"))
+                    comments.append({"id": c["databaseId"], "body": c.get("body") or "",
+                                     "created": c.get("createdAt"), "author": login, "author_type": kind})
+                threads.append({"resolved": t.get("isResolved"), "outdated": t.get("isOutdated"),
+                                "path": t.get("path"), "line": t.get("line"), "comments": comments})
+            info_page = page.get("pageInfo") or {}
+            if not info_page.get("hasNextPage"):
+                break
+            after = info_page.get("endCursor")
+        conversation = []
+        for c in self.gh.get(f"/repos/{repo}/issues/{pr}/comments", per_page=100) or []:
+            login, kind = _who(c.get("user"))
+            conversation.append({"id": c["id"], "body": c.get("body") or "",
+                                 "created": c.get("created_at"), "author": login, "author_type": kind})
+        reviews = []
+        for r in self.gh.get(f"/repos/{repo}/pulls/{pr}/reviews", per_page=100) or []:
+            login, kind = _who(r.get("user"))
+            reviews.append({"id": r["id"], "body": r.get("body") or "", "state": r.get("state"),
+                            "created": r.get("submitted_at"), "author": login, "author_type": kind})
+        return {"state": info.get("state"), "head": (info.get("head") or {}).get("ref"),
+                "base": (info.get("base") or {}).get("ref"), "url": info.get("html_url"),
+                "threads": threads, "conversation": conversation, "reviews": reviews}
+
+    def reply_thread(self, repo: str, pr, comment_id, body: str) -> str:
+        out = self.gh.request("POST", f"/repos/{repo}/pulls/{pr}/comments/{comment_id}/replies",
+                              {"body": body})
+        return (out or {}).get("html_url", "")
+
+    def comment_pr(self, repo: str, pr, body: str) -> str:
+        out = self.gh.request("POST", f"/repos/{repo}/issues/{pr}/comments", {"body": body})
+        return (out or {}).get("html_url", "")
 
     # ------------------------------------------------------------ project helpers
     def _load_project(self):

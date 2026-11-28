@@ -7,6 +7,7 @@
     harness prepare --run-id <id>
     harness agent   --run-id <id> [--interactive]
     harness finish  --run-id <id> [--no-pr]
+    harness respond --pr 7 [--code]                   # the role agent answers the reviewers of its PR
     harness status  --pbi 1                           # where the PBI is, and what can run next
     harness next    --pbi 1
     harness clean   [--run-id <id>] [--all]           # remove kept worktrees
@@ -21,6 +22,10 @@ Git (instructions.workspace in harness.yaml):
   in-place            switches your clone to the work branch (stops on local changes) and
                       switches it back after the run.
   CI always works in its fresh checkout.
+
+PR discussion: every human review or PR comment on a harness PR starts a review run (CI routes
+it; locally use `respond`). The agent changes its outputs where a reviewer is right and writes
+one reply per open item; the runner posts the replies. With nothing to answer, no agent runs.
 
 One run = one audit folder (local: ~/.harness/audit/<run_id>, CI: $HARNESS_AUDIT_DIR).
 The hooks write into the same folder. runner.json in that folder holds the run context.
@@ -45,6 +50,7 @@ from harness import config as hc  # noqa: E402
 from harness import frontmatter as fm  # noqa: E402
 from harness import gitutil  # noqa: E402
 from harness import markdown as md  # noqa: E402
+from harness import review  # noqa: E402
 from harness import runner_stages as rs  # noqa: E402
 from harness import worktree as wt  # noqa: E402
 from harness.audit import log as alog  # noqa: E402
@@ -365,6 +371,10 @@ def stage_prepare(ctx: RunContext) -> str:
         branch = rs.prepare(ctx.step(cfg))
     ctx.mark("prepare", branch=branch, workspace=mode, work_dir=ctx.work_dir)
     say(f"prepare: branch {branch} in {ctx.step(cfg).work_dir} (workspace: {mode})")
+    if ctx.pr_number:
+        rv = review.read_review(ctx.step(cfg).work_dir) or {}
+        say(f"         review of PR #{ctx.pr_number}: " + (rv.get("stop") or
+            f"{len(rv.get('items') or [])} item(s) to answer: {', '.join(i['id'] for i in rv['items'])}"))
     if mode == "worktree":
         say(f"         your clone {ctx.specs_clone} is not touched")
     elif mode == "in-place":
@@ -450,6 +460,11 @@ def live_line(rec: dict) -> str | None:
 def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
     cfg = ctx.cfg()
     work = ctx.step(cfg).work_dir
+    stop = rs.review_stop(work) if ctx.pr_number else None
+    if stop:  # a review run with nothing to answer (or at the round limit): no agent, no cost
+        ctx.mark("agent", skipped=stop)
+        say(f"agent: skipped ({stop})")
+        return 0
     text = rs.prompt(ctx.role, ctx.pbi, ctx.task, work)
     base = [claude_bin(), "--plugin-dir", str(HARNESS_HOME), "--agent", f"sdlc-harness:{ctx.role}",
             "--model", ctx.model]
@@ -494,9 +509,13 @@ def stage_finish(ctx: RunContext, open_pr: bool = True) -> dict:
         say(f"finish: needs a human.\n{result['reason']}")
     elif result["outcome"] == "committed":
         say(f"finish: committed on {result['branch']} (no push, no PR: --no-pr)")
+    elif result["outcome"] == "nothing_to_answer":
+        say(f"finish: {result['reason']} on PR #{ctx.pr_number}")
+    elif result["outcome"] == "replied":
+        say(f"finish: replies posted on {result['pr_url'] or 'PR #' + str(ctx.pr_number)}")
     else:
         say(f"finish: PR {result['pr_url']}")
-    if result["outcome"] == "pr_opened" and ctx.work_dir:
+    if result["outcome"] in ("pr_opened", "replied", "nothing_to_answer") and ctx.work_dir:
         remove_worktrees(ctx)  # the branch is pushed, and stays in the clone
         ctx.mark("finish", **{k: v for k, v in result.items() if k != "cost"}, worktree="removed")
     switch_back(ctx)
@@ -517,8 +536,10 @@ def summary(ctx: RunContext) -> None:
     elif branch and ctx.specs_clone:
         say(f"branch   {branch} (in your clone: git switch {branch})")
     fin = ctx.stages.get("finish") or {}
-    if fin.get("outcome") == "pr_opened":
+    if fin.get("outcome") in ("pr_opened", "replied", "nothing_to_answer"):
         say(f"next     review and merge the PR, then run: harness next --pbi {ctx.pbi}")
+        say("         a new review comment starts the agent again (CI), or run: "
+            f"harness respond --pr <n>{' --code' if ctx.role == 'dev' else ''}")
     elif fin.get("outcome") == "committed":
         say(f"next     push and open the PR yourself, or run: harness finish --run-id {ctx.run_id}")
 
@@ -537,6 +558,15 @@ def _pr_state(gh, repo: str | None, branch: str) -> str:
         return "-"
     pr = prs[0]
     return f"#{pr.get('number')} " + ("merged" if pr.get("merged_at") else pr.get("state", "?"))
+
+
+def _to_answer(cfg: dict, gh, repo: str, pr: str) -> int | None:
+    """Open review items on a PR (None: unknown)."""
+    from harness.adapters import get_adapter
+    try:
+        return len(review.open_items(get_adapter(cfg, gh).pr_review_data(repo, pr)))
+    except Exception:  # status is a view: never fail on it
+        return None
 
 
 READY = ("READY", "PASS (partial)")
@@ -579,6 +609,11 @@ def pbi_status(args) -> list[dict]:
                 gate = "done"
             elif pr.endswith(("open", "merged")) and artifact == "-":
                 gate = "in review" if pr.endswith("open") else "done"
+                if pr.endswith("open"):
+                    n = _to_answer(cfg, gh, repos.get("code") if role == "dev" else repos.get("specs"),
+                                   pr.split()[0].lstrip("#"))
+                    if n:
+                        gate = f"in review: {n} to answer"
             else:
                 report = ops.entry_gate(cfg, role, args.pbi, specs_dir, ref, task=task, code_repo=code_dir,
                                         offline=args.offline, github=gh)
@@ -591,7 +626,14 @@ def pbi_status(args) -> list[dict]:
 
 
 def _run_cmd(pbi, row) -> str:
+    if row["gate"].startswith("in review:"):
+        pr = row["pr"].split()[0].lstrip("#")
+        return f"harness respond --pr {pr}" + (" --code" if row["role"] == "dev" else "")
     return f"harness run --role {row['role']} --pbi {pbi}" + (f" --task {row['task']}" if row["task"] else "")
+
+
+def _actionable(row) -> bool:
+    return row["gate"] in READY or row["gate"].startswith("in review:")
 
 
 def cmd_status(args) -> int:
@@ -601,14 +643,14 @@ def cmd_status(args) -> int:
     for r in rows:
         name = r["role"] + (f" {r['task']}" if r["task"] else "")
         say(f"{name:<12}{r['artifact']:<34}{r['status']:<10}{r['pr']:<14}{r['gate']}")
-    ready = [r for r in rows if r["gate"] in READY]
+    ready = [r for r in rows if _actionable(r)]
     if ready:
         say("\nnext: " + "\n      ".join(_run_cmd(args.pbi, r) for r in ready))
     return EXIT_OK
 
 
 def cmd_next(args) -> int:
-    ready = [r for r in pbi_status(args) if r["gate"] in READY]
+    ready = [r for r in pbi_status(args) if _actionable(r)]
     if not ready:
         say(f"Nothing is ready to run. See `harness status --pbi {args.pbi}`.")
         return EXIT_STOP
@@ -635,6 +677,33 @@ def cmd_run(args) -> int:
     finally:
         switch_back(ctx)  # in-place: also after a crash
         summary(ctx)
+
+
+def cmd_respond(args) -> int:
+    """Answer the reviewers of a harness PR: role, PBI and task come from its branch."""
+    from harness.ci.steps import lookup_pr
+    specs_dir = _specs_dir(args)
+    cfg = hc.load_config(specs_dir)
+    repos = cfg.get("repos") or {}
+    repo = repos.get("code") if args.code else repos.get("specs")
+    pr = lookup_pr(repo, args.pr)
+    head = (pr.get("head") or {}).get("ref", "")
+    if not head:
+        raise UsageError(f"PR #{args.pr} not found in {repo} (or no GitHub token)")
+    if pr.get("state") != "open":
+        raise UsageError(f"PR #{args.pr} in {repo} is {pr.get('state')}")
+    m = ops.SPEC_BRANCH_RE.fullmatch(head)
+    f = ops.FEATURE_BRANCH_RE.fullmatch(head)
+    if m:
+        args.role, args.pbi, args.task = m.group("role"), m.group("pbi"), None
+    elif f:
+        args.role, args.pbi, args.task = "dev", f.group("pbi"), f.group("task")
+    else:
+        raise UsageError(f"PR #{args.pr} is on {head}: not a harness branch (spec/<pbi>/<role> or "
+                         "feature/<pbi>-<task>)")
+    args.pr_number, args.offline = str(args.pr), False
+    say(f"PR #{args.pr} ({head}): the {args.role} agent answers its reviewers")
+    return cmd_run(args)
 
 
 def cmd_clean(args) -> int:
@@ -716,7 +785,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--task")
         sp.add_argument("--run-id")
         if new:
-            sp.add_argument("--pr-number", help="rework run after 'changes requested' on this PR")
+            sp.add_argument("--pr-number", help="review run: answer the open comments on this PR")
             sp.add_argument("--code-dir", help="code repo folder (default: ../<code repo name>)")
             sp.add_argument("--offline", action="store_true",
                             help="no GitHub: E3/E7/E8 SKIPPED, no labels or status")
@@ -726,6 +795,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--interactive", action="store_true", help="open a Claude session instead of headless")
     sp.add_argument("--no-pr", action="store_true", help="stop after the local commit")
     sp.set_defaults(fn=cmd_run)
+
+    sp = sub.add_parser("respond", help="the role agent answers the open review comments on its PR")
+    sp.add_argument("--pr", required=True, help="PR number")
+    sp.add_argument("--code", action="store_true", help="the PR is in the code repo (dev)")
+    sp.add_argument("--repo", default=".", help="specs repo folder (default: .)")
+    sp.add_argument("--code-dir")
+    sp.add_argument("--run-id")
+    sp.add_argument("--interactive", action="store_true")
+    sp.add_argument("--no-pr", action="store_true", help="commit only: no push, no replies posted")
+    sp.set_defaults(fn=cmd_respond)
 
     sp = step_args(sub.add_parser("gate", help="entry gate E1-E8 (starts a run)"), new=True)
     sp.add_argument("--json", action="store_true")

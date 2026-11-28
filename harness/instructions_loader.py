@@ -82,6 +82,8 @@ def build_context(cfg: dict, role: str, pbi=None, task=None) -> str:
                  f"- Read: {', '.join(ins)} (merged versions on the default branch only)\n"
                  f"- Write only: {', '.join(allowed)}\n"
                  "- Also write the PR description to `.harness/pr-description.md`\n"
+                 "- In a review run (`.harness/review.json` exists), write your replies to "
+                 "`.harness/replies.json` (`review-reply` skill)\n"
                  "- Never stop to ask. Write an Open Question with options and a default, then continue (P3).")
     for p in select(cfg, role):
         parts.append(f"## Instruction: {p.relative_to(INSTR).with_suffix('')}\n"
