@@ -8,8 +8,9 @@ from pathlib import Path
 from harness.gates.github_client import GitHub, GitHubError
 
 # `uses: <owner>/<repo>/.github/workflows/<file>.yml@<ref>`: a call to a reusable harness workflow
-USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?(?P<repo>[\w.-]+/[\w.-]+)/\.github/workflows/"
-                     r"[\w.-]+\.ya?ml@(?P<ref>[\w./-]+)", re.M)
+USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?(?P<repo>[\w.-]+/[\w.-]+)/(?P<file>\.github/workflows/"
+                     r"[\w.-]+\.ya?ml)@(?P<ref>[\w./-]+)", re.M)
+SECRET_RE = re.compile(r"secrets\.(?P<name>[A-Za-z_][A-Za-z0-9_]*)")
 
 PROJECT_QUERY = """
 query($login: String!, $number: Int!) {
@@ -105,15 +106,58 @@ def run(cfg: dict, gh: GitHub | None, specs_dir: Path | None = None) -> list[tup
         except GitHubError as exc:
             rows.append(("project", "FAIL", str(exc)))
 
-    callers: dict[str, set[tuple[str, str]]] = {}
+    texts: dict[str, list[str]] = {}  # caller repo → its workflow files
     if specs_dir and repos.get("specs"):
-        callers[repos["specs"]] = workflow_refs(_local_workflows(Path(specs_dir)))
+        texts[repos["specs"]] = _local_workflows(Path(specs_dir))
     code = repos.get("code")
     if code and "<" not in str(code):
         branch = repos.get("code_default_branch", "develop")
-        callers[code] = workflow_refs(_remote_workflows(gh, code, branch))
+        texts[code] = _remote_workflows(gh, code, branch)
         rows += default_branch_check(gh, code, branch)
-    rows += workflow_access(gh, callers)
+    rows += workflow_access(gh, {repo: workflow_refs(files) for repo, files in texts.items()})
+    rows += secrets_check(gh, texts)
+    return rows
+
+
+def needed_secrets(gh: GitHub, texts: list[str]) -> set[str]:
+    """Secrets these workflow files use, also through the harness workflows they call
+    (`secrets: inherit` passes the caller's secrets on)."""
+    out = {m.group("name") for t in texts for m in SECRET_RE.finditer(t)}
+    for t in texts:
+        for m in USES_RE.finditer(t):
+            try:
+                f = gh.get(f"/repos/{m.group('repo')}/contents/{m.group('file')}", ref=m.group("ref")) or {}
+            except GitHubError:
+                continue  # workflow_access reports a missing ref
+            body = base64.b64decode(f.get("content") or "").decode("utf-8", "replace")
+            out |= {s.group("name") for s in SECRET_RE.finditer(body)}
+    return out - {"GITHUB_TOKEN"}
+
+
+def _secret_names(gh: GitHub, repo: str, kind: str) -> set[str]:
+    return {s["name"] for s in (gh.get(f"/repos/{repo}/actions/{kind}", per_page=100) or {}).get("secrets") or []}
+
+
+def secrets_check(gh: GitHub, texts: dict[str, list[str]]) -> list[tuple[str, str, str]]:
+    """Every secret the harness workflows use is set for the repo (repo or org secret).
+    GitHub shows the names only, never the values. Without them every run stops with
+    "Secret ... is required, but not provided" (G14)."""
+    rows: list[tuple[str, str, str]] = []
+    for repo, files in texts.items():
+        need = needed_secrets(gh, files)
+        if not need:
+            continue
+        try:
+            have = _secret_names(gh, repo, "secrets") | _secret_names(gh, repo, "organization-secrets")
+        except GitHubError as exc:
+            rows.append(("secrets", "WARN", f"{repo}: cannot list secrets ({exc.status}, needs repo admin). "
+                                            f"It needs: {', '.join(sorted(need))}"))
+            continue
+        missing = sorted(need - have)
+        rows.append(("secrets", "FAIL" if missing else "PASS",
+                     f"{repo}: missing {', '.join(missing)}. Add them as org secrets for this repo "
+                     f"(Settings → Secrets and variables → Actions)" if missing
+                     else f"{repo}: {', '.join(sorted(need))}"))
     return rows
 
 
