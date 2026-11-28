@@ -1,7 +1,15 @@
 """`gate.py doctor`: check the GitHub adapter setup (section 5.1 step 6)."""
 from __future__ import annotations
 
+import base64
+import re
+from pathlib import Path
+
 from harness.gates.github_client import GitHub, GitHubError
+
+# `uses: <owner>/<repo>/.github/workflows/<file>.yml@<ref>`: a call to a reusable harness workflow
+USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?(?P<repo>[\w.-]+/[\w.-]+)/\.github/workflows/"
+                     r"[\w.-]+\.ya?ml@(?P<ref>[\w./-]+)", re.M)
 
 PROJECT_QUERY = """
 query($login: String!, $number: Int!) {
@@ -20,8 +28,8 @@ query($login: String!, $number: Int!) {
 """
 
 
-def run(cfg: dict, gh: GitHub | None) -> list[tuple[str, str, str]]:
-    """List of (check, PASS|FAIL|WARN, detail)."""
+def run(cfg: dict, gh: GitHub | None, specs_dir: Path | None = None) -> list[tuple[str, str, str]]:
+    """List of (check, PASS|FAIL|WARN, detail). specs_dir: the specs repo clone, for its workflows."""
     rows: list[tuple[str, str, str]] = []
     if gh is None:
         return [("token", "FAIL", "no GITHUB_TOKEN, GH_TOKEN or `gh auth token`")]
@@ -96,4 +104,112 @@ def run(cfg: dict, gh: GitHub | None) -> list[tuple[str, str, str]]:
                                  step if step in fields else f"'{step}' not found (optional)"))
         except GitHubError as exc:
             rows.append(("project", "FAIL", str(exc)))
+
+    callers: dict[str, set[tuple[str, str]]] = {}
+    if specs_dir and repos.get("specs"):
+        callers[repos["specs"]] = workflow_refs(_local_workflows(Path(specs_dir)))
+    code = repos.get("code")
+    if code and "<" not in str(code):
+        branch = repos.get("code_default_branch", "develop")
+        callers[code] = workflow_refs(_remote_workflows(gh, code, branch))
+        rows += default_branch_check(gh, code, branch)
+    rows += workflow_access(gh, callers)
+    return rows
+
+
+def default_branch_check(gh: GitHub, repo: str, branch: str) -> list[tuple[str, str, str]]:
+    """GitHub runs `issue_comment` and `repository_dispatch` with the workflow file of the
+    repo's default branch. When that is not `branch` and has no harness workflow, comments on
+    task PRs start nothing (G25)."""
+    try:
+        default = (gh.get(f"/repos/{repo}") or {}).get("default_branch")
+    except GitHubError:
+        return []
+    if not default or default == branch or workflow_refs(_remote_workflows(gh, repo, default)):
+        return []
+    return [("default branch", "WARN",
+             f"{repo}: the default branch is {default}, which has no harness workflow, so PR comments "
+             f"trigger nothing. Make {branch} the default branch (Settings → General), or add "
+             f"harness.yml to {default}")]
+
+
+def workflow_refs(texts: list[str]) -> set[tuple[str, str]]:
+    """{(harness repo, ref)} for every reusable workflow call in these workflow files."""
+    return {(m.group("repo"), m.group("ref")) for t in texts for m in USES_RE.finditer(t)}
+
+
+def _local_workflows(repo_dir: Path) -> list[str]:
+    wf = repo_dir / ".github" / "workflows"
+    return [f.read_text(encoding="utf-8") for f in sorted(wf.glob("*.y*ml"))] if wf.is_dir() else []
+
+
+def _remote_workflows(gh: GitHub, repo: str, ref: str | None = None) -> list[str]:
+    """The workflow files of `repo` at `ref` (default branch when None; empty when unreadable)."""
+    params = {"ref": ref} if ref else {}
+    out: list[str] = []
+    try:
+        for e in gh.get(f"/repos/{repo}/contents/.github/workflows", **params) or []:
+            if str(e.get("name", "")).endswith((".yml", ".yaml")):
+                f = gh.get(f"/repos/{repo}/contents/{e['path']}", **params) or {}
+                out.append(base64.b64decode(f.get("content") or "").decode("utf-8", "replace"))
+    except GitHubError:
+        return []
+    return out
+
+
+def workflow_access(gh: GitHub, callers: dict[str, set[tuple[str, str]]]) -> list[tuple[str, str, str]]:
+    """Can the specs and code repos call the harness reusable workflows? (G25)
+
+    GitHub rejects the whole workflow file ("workflow file issue", no job runs) when the
+    pinned ref does not exist, or when the harness repo is private and its Actions access
+    does not include the caller.
+    """
+    rows: list[tuple[str, str, str]] = []
+    for caller, refs in callers.items():
+        if not refs:
+            rows.append(("workflows", "WARN", f"{caller}: no call to a harness workflow found"))
+    by_repo: dict[str, set[str]] = {}
+    for refs in callers.values():
+        for repo, ref in refs:
+            by_repo.setdefault(repo, set()).add(ref)
+    for repo, refs in sorted(by_repo.items()):
+        users = sorted(c for c, r in callers.items() if any(x[0] == repo for x in r))
+        try:
+            info = gh.get(f"/repos/{repo}") or {}
+        except GitHubError as exc:
+            rows.append(("workflow repo", "FAIL", f"{repo}: {exc}"))
+            continue
+        for ref in sorted(refs):
+            try:
+                gh.get(f"/repos/{repo}/commits/{ref}")
+                rows.append(("workflow ref", "PASS", f"{repo}@{ref}"))
+            except GitHubError:
+                rows.append(("workflow ref", "FAIL",
+                             f"{repo}@{ref} does not exist. Push it: git push origin {ref}"))
+        if info.get("visibility", "private" if info.get("private") else "public") == "public":
+            rows.append(("workflow access", "PASS", f"{repo} is public"))
+            continue
+        owner = (info.get("owner") or {}).get("login") or repo.split("/")[0]
+        level_fix = "organization" if (info.get("owner") or {}).get("type") != "User" else "user"
+        fix = (f"Settings → Actions → General → Access, or: gh api -X PUT "
+               f"repos/{repo}/actions/permissions/access -f access_level={level_fix}")
+        try:
+            level = (gh.get(f"/repos/{repo}/actions/permissions/access") or {}).get("access_level")
+        except GitHubError as exc:
+            rows.append(("workflow access", "WARN",
+                         f"{repo} is private; cannot read its Actions access ({exc.status}, needs admin). "
+                         f"Check it: {fix}"))
+            continue
+        if level in (None, "none"):
+            rows.append(("workflow access", "FAIL",
+                         f"{repo} is private and its workflows are not shared, so {', '.join(users)} "
+                         f"cannot call them (every run fails as a workflow file issue). {fix}"))
+            continue
+        other = [u for u in users if u.split("/")[0] != owner]
+        if other and level != "enterprise":
+            rows.append(("workflow access", "FAIL",
+                         f"{repo} (private, access {level}) cannot be called from another owner: "
+                         f"{', '.join(other)}"))
+            continue
+        rows.append(("workflow access", "PASS", f"{repo} is private, access: {level}"))
     return rows

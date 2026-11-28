@@ -348,7 +348,7 @@ code repo   ◀── feature PRs ───────────────�
 3. **Add rulesets.** `main`, `develop`, `release/*` and `hotfix/*` require a PR, a human approval and green checks. The App is **not** on the bypass list. This is how agents cannot merge (P10).
 4. **Prepare the Project.** Add the Status options from `status_map` (section 6). The "Harness step" field is optional.
 5. **Create the audit repo and its App.** Create `<org>/<audit_repo>`. Create a second App, `harness-audit`, with Contents: Read & write on that repo only. Store `HARNESS_AUDIT_APP_ID` and `HARNESS_AUDIT_APP_PRIVATE_KEY`. Add a ruleset on `main`: no force push, no deletion, only this App can push (section 11.1).
-6. **Check the setup** from your machine: `python harness/gates/gate.py doctor`. It checks the token, permissions, repo access, the project number, the fields and the status names. Locally it uses `gh auth token`.
+6. **Check the setup** from your machine: `python harness/gates/gate.py doctor`. It checks the token, permissions, repo access, the project number, the fields and the status names. It also checks that the specs and code repos can call the harness reusable workflows: the pinned ref exists, a private harness repo shares its workflows with the organization, and the code repo's default branch has the harness workflow (PR comment triggers run from it). Locally it uses `gh auth token`.
 
 **Rules:**
 
