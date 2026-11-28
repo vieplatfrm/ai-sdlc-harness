@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 import pytest
+import yaml
 
 from harness import frontmatter as fm
 from harness.audit import log as alog
@@ -111,7 +112,8 @@ def test_session_start_loads_context_and_logs(agent_env, specs_repo):
     assert "role=sa" in ctx and "Template for specs/123/solution.md" in ctx and "STRIDE" in ctx
     with open(os.path.join(agent_env["HARNESS_AUDIT_DIR"], "run.json")) as fh:
         meta = json.load(fh)
-    assert meta["role"] == "sa" and meta["harness_version"] == "1.2.0"
+    version = yaml.safe_load((ROOT / "harness" / "harness.yaml").read_text())["harness_version"]
+    assert meta["role"] == "sa" and meta["harness_version"] == version
 
 
 def test_stop_retries_then_needs_human(agent_env, specs_repo, merge_role):
