@@ -127,3 +127,40 @@ def test_default_branch_same_as_code_branch_is_fine():
     r = routes()
     r["/repos/acme/code"] = {"default_branch": "develop"}
     assert doctor.default_branch_check(RefGH(r), "acme/code", "develop") == []
+
+
+RUN_ROLE = "steps:\n  - with:\n      key: ${{ secrets.ANTHROPIC_API_KEY }}\n      app: ${{ secrets.HARNESS_APP_ID }}\n"
+CALLER = ("jobs:\n  run:\n    uses: acme/ai-sdlc-harness/.github/workflows/run-role.yml@v1.2.0\n"
+          "    secrets: inherit\n  app:\n    steps:\n      - with:\n          id: ${{ secrets.HARNESS_APP_ID }}\n"
+          "          t: ${{ secrets.GITHUB_TOKEN }}\n")
+
+
+def secret_routes(repo_secrets=(), org_secrets=()):
+    return {
+        "/repos/acme/ai-sdlc-harness/contents/.github/workflows/run-role.yml": {
+            "content": base64.b64encode(RUN_ROLE.encode()).decode()},
+        "/repos/acme/specs/actions/secrets": {"secrets": [{"name": n} for n in repo_secrets]},
+        "/repos/acme/specs/actions/organization-secrets": {"secrets": [{"name": n} for n in org_secrets]},
+    }
+
+
+def test_needed_secrets_follow_the_called_workflow():
+    assert doctor.needed_secrets(FakeGH(secret_routes()), [CALLER]) == {"ANTHROPIC_API_KEY", "HARNESS_APP_ID"}
+
+
+def test_secrets_missing_fail():
+    [(n, s, d)] = doctor.secrets_check(FakeGH(secret_routes(org_secrets=["HARNESS_APP_ID"])),
+                                       {"acme/specs": [CALLER]})
+    assert (n, s) == ("secrets", "FAIL") and "missing ANTHROPIC_API_KEY." in d
+
+
+def test_secrets_from_repo_and_org_pass():
+    gh = FakeGH(secret_routes(repo_secrets=["ANTHROPIC_API_KEY"], org_secrets=["HARNESS_APP_ID"]))
+    assert doctor.secrets_check(gh, {"acme/specs": [CALLER]})[0][1] == "PASS"
+
+
+def test_secrets_unreadable_warn():
+    r = secret_routes()
+    r["/repos/acme/specs/actions/secrets"] = GitHubError(403, "Must have admin rights")
+    [(n, s, d)] = doctor.secrets_check(FakeGH(r), {"acme/specs": [CALLER]})
+    assert s == "WARN" and "ANTHROPIC_API_KEY, HARNESS_APP_ID" in d

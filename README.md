@@ -165,6 +165,7 @@ pushes, secret reads and audit-folder access. Use `harness run` for a role step:
    the organization". Otherwise every run fails as a "workflow file issue" and no job starts. In the
    code repo, make `develop` the default branch: GitHub runs PR comment triggers with the default
    branch's workflow.
+   It lists the secrets each repo needs and FAILs on a missing one (names only, never values).
 
 If the issue repo is not the specs repo, send `repository_dispatch` type `harness-pbi-ready` with
 `client_payload.pbi` from the issue repo when the `ready` label is added.
