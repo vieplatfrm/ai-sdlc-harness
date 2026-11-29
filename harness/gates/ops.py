@@ -115,10 +115,14 @@ def stamp(cfg: dict, role: str, pbi, work_dir: Path, specs_repo: Path, specs_ref
             for c in chosen or []:
                 if c.get("path") not in (None, rel) or c["option"] not in options.get(c["qid"], []):
                     continue
-                for key in [k for k in decisions if fm.normalize_qid(str(k)) == c["qid"]]:
-                    del decisions[key]
                 where = f", PR #{pr}" if pr else ""
-                decisions[c["qid"]] = f"{c['option']} (reviewer {c['author']}{where})"
+                value = f"{c['option']} (reviewer {c['author']}{where})"
+                if any(fm.normalize_qid(str(k)) == c["qid"] for k in decisions):  # keep its place (G39)
+                    decisions = {(c["qid"] if fm.normalize_qid(str(k)) == c["qid"] else k):
+                                 (value if fm.normalize_qid(str(k)) == c["qid"] else v)
+                                 for k, v in decisions.items()}
+                else:
+                    decisions[c["qid"]] = value
             for q in md.questions(body):
                 if fm.decision_value(decisions, q.qid) is None and q.default:
                     decisions[fm.normalize_qid(q.qid)] = f"{q.default} (default)"
