@@ -546,8 +546,11 @@ def summary(ctx: RunContext) -> None:
     fin = ctx.stages.get("finish") or {}
     if fin.get("outcome") in ("pr_opened", "replied", "nothing_to_answer"):
         say(f"next     review and merge the PR, then run: harness next --pbi {ctx.pbi}")
-        say("         a new review comment starts the agent again (CI), or run: "
-            f"harness respond --pr <n>{' --code' if ctx.role == 'dev' else ''}")
+        respond = f"harness respond --pr {ctx.pr_number or '<n>'}{' --code' if ctx.role == 'dev' else ''}"
+        if (ctx.cfg().get("runner") or {}).get("agent_runs", hc.AGENT_RUNS_OPTIONS[0]) == "local":
+            say(f"         after a new review comment, run: {respond}")   # G36: CI starts no agent
+        else:
+            say(f"         a new review comment starts the agent again (CI), or run: {respond}")
     elif fin.get("outcome") == "committed":
         say(f"next     push and open the PR yourself, or run: harness finish --run-id {ctx.run_id}")
 

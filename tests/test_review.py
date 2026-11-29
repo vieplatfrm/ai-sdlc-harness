@@ -236,7 +236,7 @@ def test_review_run_with_a_change_pushes_before_it_replies(pr, monkeypatch):
     head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
     assert "Captcha on the login page" in git(pr["origin"], "show", f"{head}:specs/{PBI}/product.md")
     body = next(c for c in pr["adapter"].calls if c[0] == "reply_thread")[2]
-    assert f"(changed, {head[:7]})" in body
+    assert f"(changed, commit {head[:7]})" in body
 
 
 def test_changed_without_a_change_needs_a_human(pr, monkeypatch):
@@ -331,3 +331,25 @@ def test_agent_runs_option_is_checked(env):  # noqa: F811
     assert not any("runner.agent_runs" in e for e in hc.check_config(cfg))
     cfg["runner"]["agent_runs"] = "cloud"
     assert any("runner.agent_runs" in e for e in hc.check_config(cfg))
+
+
+def test_answered_reply_names_the_commit_of_a_restamp(pr):
+    """G37: the reviewer asked for the new harness version. The agent answers (it may not edit
+    front matter); the stamp then commits the new version, so the reply names that commit."""
+    overrides = pr["repo"] / "harness-overrides.yaml"
+    overrides.write_text("harness_version: 9.9.9\n")
+    assert review_run(pr) == 0
+    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    assert "harness_version: 9.9.9" in git(pr["origin"], "show", f"{head}:specs/{PBI}/product.md")
+    body = next(c for c in pr["adapter"].calls if c[0] == "reply_thread")[2]
+    assert f"(answered, commit {head[:7]})" in body
+
+
+def test_summary_next_step_follows_agent_runs(pr, capsys):
+    """G36: with runner.agent_runs: local, a review comment starts no CI agent."""
+    overrides = pr["repo"] / "harness-overrides.yaml"
+    overrides.write_text("runner:\n  agent_runs: local\n")
+    assert review_run(pr) == 0
+    out = capsys.readouterr().out
+    assert "after a new review comment, run: harness respond --pr 9" in out
+    assert "starts the agent again (CI)" not in out

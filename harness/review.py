@@ -161,7 +161,7 @@ def read_replies(work_dir: Path):
 def reply_body(label: str, reply: dict, item: dict, run_id: str, sha: str | None = None) -> str:
     """The comment the harness posts for one reply."""
     head = f"**{label} agent** ({reply['action']}"
-    head += f", {sha[:7]})" if sha and reply["action"] == "changed" else ")"
+    head += f", commit {sha[:7]})" if sha else ")"   # G37: any reply of a run that pushed names the commit
     quote = ""
     if item["kind"] != "thread":  # a PR comment does not sit under the comment it answers
         last = item["conversation"][-1]
