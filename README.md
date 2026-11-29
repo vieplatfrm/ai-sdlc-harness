@@ -116,6 +116,10 @@ review / comment ─▶ prepare ────────────────
   never count.
 - Each reply has an action: `changed` (with the commit), `answered`, `declined` (reason and one fact) or
   `question`. It has 5 lines or fewer and follows STE (`gate.py replies` checks it; so do the Stop hook and finish).
+- `handoff` passes a request to a later spec role (`to`, `request`). The harness records it as `H-nn` in
+  `specs/<pbi>/handoffs.md`. That role sees it in its prompt and must answer it (`done` or `declined`, in
+  `.harness/handoff-answers.json`, `handoff` skill) before its run can pass. A reviewer's `Q2: B` line sets the
+  decision in `decisions`.
 - The agent never posts, resolves threads or gets a token. The runner posts after the push.
 - `review.max_agent_rounds` (default 5) stops a long discussion: `needs-human` and one PR comment.
   `review.discussion: false` starts a run on "changes requested" only.

@@ -29,6 +29,8 @@ if os.environ.get("FAKE_WRITE", "1") == "1":
     Path(".harness").mkdir(exist_ok=True)
     if os.environ.get("FAKE_PRDESC", "1") == "1":
         shutil.copyfile(fixtures / "pr-description.md", ".harness/pr-description.md")
+    if os.environ.get("FAKE_ANSWERS"):
+        Path(".harness/handoff-answers.json").write_text(os.environ["FAKE_ANSWERS"])
 print(json.dumps({{"type": "assistant", "message": {{"content": [
     {{"type": "tool_use", "name": "Write", "input": {{"file_path": "specs/123/product.md"}}}}]}}}}))
 print(json.dumps({{"type": "result", "subtype": "success", "num_turns": 3, "total_cost_usd": 0.12,

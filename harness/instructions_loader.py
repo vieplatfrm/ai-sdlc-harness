@@ -84,6 +84,8 @@ def build_context(cfg: dict, role: str, pbi=None, task=None) -> str:
                  "- Also write the PR description to `.harness/pr-description.md`\n"
                  "- In a review run (`.harness/review.json` exists), write your replies to "
                  "`.harness/replies.json` (`review-reply` skill)\n"
+                 "- If your prompt names open handoffs, answer each in `.harness/handoff-answers.json` "
+                 "(`handoff` skill). Never write `handoffs.md`: the harness writes it\n"
                  "- Never stop to ask. Write an Open Question with options and a default, then continue (P3).")
     for p in select(cfg, role):
         parts.append(f"## Instruction: {p.relative_to(INSTR).with_suffix('')}\n"

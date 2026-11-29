@@ -21,7 +21,7 @@ from pathlib import Path
 REVIEW_FILE = ".harness/review.json"
 REVIEW_MD = ".harness/review.md"
 REPLIES_FILE = ".harness/replies.json"
-ACTIONS = ("changed", "answered", "declined", "question")
+ACTIONS = ("changed", "answered", "declined", "question", "handoff")   # handoff: to a later role (G41)
 MARKER_RE = re.compile(r"<!-- harness:reply-to:(?P<id>[\w:-]+) run:(?P<run>[^ ]+) -->")
 SKIP_REVIEW_STATES = ("APPROVED", "DISMISSED", "PENDING")
 
@@ -183,6 +183,8 @@ def read_replies(work_dir: Path):
 def reply_body(label: str, reply: dict, item: dict, run_id: str, sha: str | None = None) -> str:
     """The comment the harness posts for one reply."""
     head = f"**{label} agent** ({reply['action']}"
+    if reply["action"] == "handoff" and reply.get("handoff_id"):
+        head += f" to {str(reply.get('to', '')).upper()}, {reply['handoff_id']}"
     head += f", commit {sha[:7]})" if sha else ")"   # G37: any reply of a run that pushed names the commit
     quote = ""
     if item["kind"] != "thread":  # a PR comment does not sit under the comment it answers
@@ -192,7 +194,7 @@ def reply_body(label: str, reply: dict, item: dict, run_id: str, sha: str | None
     return f"{quote}{head}: {reply['body'].strip()}\n\n{marker(item['id'], run_id)}"
 
 
-def check_replies(cfg: dict, review: dict, replies, changed: bool) -> list[str]:
+def check_replies(cfg: dict, review: dict, replies, changed: bool, role: str | None = None) -> list[str]:
     """Problems with the agent's replies (Stop hook and finish, P11)."""
     from harness import validators as v
     from harness.validators.text import check_ste
@@ -228,5 +230,14 @@ def check_replies(cfg: dict, review: dict, replies, changed: bool) -> list[str]:
                 if f.severity == v.ERROR]
         if r.get("action") == "changed" and not changed:
             out.append(f"reply {rid}: action 'changed', but your outputs have no change")
+        if r.get("action") == "handoff":
+            from harness import handoffs
+            later = handoffs.later_roles(cfg, role) if role else []
+            if r.get("to") not in later:
+                out.append(f"reply {rid}: a handoff needs 'to': one of the later spec roles "
+                           f"({', '.join(later) or 'none'})")
+            req = " ".join(str(r.get("request") or "").split())
+            if not req or len(req) > 200:
+                out.append(f"reply {rid}: a handoff needs 'request': one line of 200 characters or fewer")
     out += [f"item {iid}: no reply" for iid in items if iid not in seen]
     return out

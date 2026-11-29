@@ -20,18 +20,21 @@ outputs from the earlier run are in place.
 | `answered` | It is a question. | Answer it. Name the section, ID (`US-03`, `@REQ-04`) or PBI fact. |
 | `declined` | You do not agree. | Give the reason and one fact. Do not change the output. |
 | `question` | The comment is not clear. | Ask one question back. Give options when you can. |
+| `handoff` | A later role owns the work (for example, the BA draws the user-flow diagram). | Add `to` (the role, such as `ba`) and `request` (one line: what that role must do). Say who will do it. The harness records it in `specs/<pbi>/handoffs.md`, and that role must answer it. |
 
 4. Write `.harness/replies.json`:
 
 ```json
 [
   {"id": "t1234", "action": "changed", "body": "I split US-02 into US-02 and US-05. Each story has one goal now."},
-  {"id": "c5678", "action": "answered", "body": "Guest checkout is out of scope. See the Out of scope section, item 2."}
+  {"id": "c5678", "action": "answered", "body": "Guest checkout is out of scope. See the Out of scope section, item 2."},
+  {"id": "r9012", "action": "handoff", "to": "ba", "request": "Draw a user-flow diagram for US-01 to US-03.",
+   "body": "The BA owns the user-flow diagram. I passed this request to the BA."}
 ]
 ```
 
 5. If the PR scope changed, write `.harness/pr-description.md` again. If not, do not write it.
-6. Check the replies: `python3 "$HARNESS_HOME/harness/gates/gate.py" replies`. Then run the `self-check` skill.
+6. Check the replies: `python3 "$HARNESS_HOME/harness/gates/gate.py" replies --role "$HARNESS_ROLE"`. Then run the `self-check` skill.
 
 ## Rules
 - One reply for each item. Use only the ids in `.harness/review.md`.

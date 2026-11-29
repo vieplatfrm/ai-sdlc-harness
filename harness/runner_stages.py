@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harness import config as hc
-from harness import gitutil, review
+from harness import gitutil, handoffs, review
 from harness.audit import log as alog
 from harness.gates import ops
 
@@ -237,6 +237,11 @@ def prompt(role: str, pbi: str, task: str | None, work_dir: Path) -> str:
             f"Write one reply per item to {review.REPLIES_FILE}. Update .harness/pr-description.md "
             "only if the PR changes. Run the self-check skill before you finish.",
         ]
+    open_h = handoffs.open_for(Path(work_dir), pbi, role)
+    if open_h:  # G41: requests an earlier role passed to this one
+        lines.append(f"Earlier roles passed {len(open_h)} request(s) to you in {handoffs.path(pbi)}: "
+                     f"{', '.join(h['id'] for h in open_h)}. Do each one or decline it, and answer each in "
+                     f"{handoffs.ANSWERS_FILE} (handoff skill).")
     return " ".join(lines)
 
 
@@ -290,7 +295,28 @@ def review_stopped(step: Step, rv: dict, cost) -> dict:
     return needs_human(step, reason)
 
 
-def post_replies(step: Step, a, rv: dict, sha: str) -> None:
+def record_handoffs(step: Step, rv: dict | None, answers) -> dict[str, str]:
+    """G41: add the agent's `handoff` replies to handoffs.md, and write its answers to the open
+    handoffs. Returns {review item id: handoff id}."""
+    out: dict[str, str] = {}
+    if step.role == "dev":
+        return out
+    items = {i["id"]: i for i in (rv or {}).get("items") or []}
+    for r in (review.read_replies(step.work_dir) or []) if rv else []:
+        if r.get("action") != "handoff":
+            continue
+        item = items.get(r["id"]) or {}
+        who = ((item.get("conversation") or [{}])[-1]).get("author") or "reviewer"
+        source = f"PR #{step.pr_number} {r['id']} ({who})"
+        hid = handoffs.add(step.work_dir, step.pbi, step.role, r["to"], " ".join(r["request"].split()), source)
+        out[r["id"]] = hid
+        step.audit("handoff_added", step="finish", item=hid, result=r["to"])
+    for hid in handoffs.apply_answers(step.work_dir, step.pbi, step.role, answers, where=step.label()):
+        step.audit("handoff_answered", step="finish", item=hid, result="answered")
+    return out
+
+
+def post_replies(step: Step, a, rv: dict, sha: str, handoff_ids: dict | None = None) -> None:
     """Post the agent's replies (the agent has no token, P4). A thread gets a reply in the
     thread; a PR comment or a review body gets a PR comment that quotes it."""
     items = {i["id"]: i for i in rv.get("items") or []}
@@ -298,6 +324,8 @@ def post_replies(step: Step, a, rv: dict, sha: str) -> None:
     changed = sha != rv.get("head_sha")
     for r in review.read_replies(step.work_dir) or []:
         item = items[r["id"]]
+        if r["id"] in (handoff_ids or {}):
+            r = {**r, "handoff_id": handoff_ids[r["id"]]}
         body = review.reply_body(label, r, item, step.run_id, sha if changed else None)
         if item["kind"] == "thread":
             url = a.reply_thread(rv["repo"], step.pr_number, item["reply_to"], body)
@@ -339,9 +367,13 @@ def finish(step: Step, open_pr: bool = True) -> dict:
         problems.append(f"{ops.PR_DESCRIPTION} is missing")
     if rv:
         problems += review.check_replies(step.cfg, rv, review.read_replies(wd),
-                                         review.outputs_changed(wd, rv.get("head_sha", "")))
+                                         review.outputs_changed(wd, rv.get("head_sha", "")), role=step.role)
+    open_h = handoffs.open_for(wd, step.pbi, step.role) if step.role != "dev" else []
+    answers = handoffs.read_answers(wd)
+    problems += handoffs.check_answers(step.cfg, open_h, answers)
     if problems:
         return needs_human(step, "Exit validators failed:\n- " + "\n- ".join(problems[:30]))
+    handoff_ids = record_handoffs(step, rv, answers)
 
     if step.role != "dev":  # spec roles: the harness commits the outputs, not the agent
         paths = []
@@ -349,6 +381,8 @@ def finish(step: Step, open_pr: bool = True) -> dict:
             for pat in out.patterns():
                 paths += [os.path.relpath(p, wd)
                           for p in glob.glob(str(wd / hc.expand(pat, step.pbi, step.task)))]
+        if (wd / handoffs.path(step.pbi)).is_file():
+            paths.append(handoffs.path(step.pbi))
         if paths:
             run_git(wd, "add", "--", *paths)
         staged = run_git(wd, "diff", "--cached", "--name-only").split()
@@ -380,7 +414,7 @@ def finish(step: Step, open_pr: bool = True) -> dict:
     else:
         url = rv.get("url", "")
     if rv:
-        post_replies(step, a, rv, head)
+        post_replies(step, a, rv, head, handoff_ids)
     if not step.pr_number:
         a.link(step.pbi, url, kind=f"{step.role} PR")
     _set_status(step.cfg, step.pbi, "in_review", step.label())
