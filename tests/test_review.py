@@ -12,10 +12,11 @@ import pytest
 from harness import config as hc
 from harness import frontmatter as fm
 from harness import review
+from harness.gates import ops
 from harness import runner
 from harness.ci import steps
 
-from .conftest import PBI, git
+from .conftest import FIXTURES, PBI, git
 from .test_runner import env, only_run  # noqa: F401  (pytest fixture)
 
 M = review.marker
@@ -363,15 +364,15 @@ def test_reviewer_decisions_read_only_lines_of_their_own():
                                "conversation": [conv(500, "**Q3: C**\nQ4: because of the cost", created="2026-11-28T12:00:00Z")],
                                "reviews": []})
     got = review.reviewer_decisions(items)
-    assert [(d["qid"], d["option"], d["path"]) for d in got] == [
-        ("Q1", "A", "specs/123/product.md"), ("Q1", "B", "specs/123/product.md"), ("Q3", "C", None)]
+    assert [(d["qid"], d["option"], d["path"]) for d in got] == [   # one per question and file (G39)
+        ("Q1", "B", "specs/123/product.md"), ("Q3", "C", None)]
     harness_reply = thread(200, "Why?", "Q1: B\n\n" + M("t200", "r1"), "ok")
     assert review.reviewer_decisions(review.open_items({"threads": [harness_reply]})) == []
 
 
 def test_review_run_records_the_reviewer_choice(pr):
     """G38: a reviewer writes `Q1: B`. The harness writes it into decisions; nobody sets it twice."""
-    pr["adapter"].review["threads"] = [thread(100, "Q1: B")]
+    pr["adapter"].review["threads"] = [thread(100, "Q1: B", "Done?\n\n" + M("t100", "r0"), "Q1: B")]
     assert review_run(pr) == 0
     ctx = only_run(pr["audit"])
     head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
@@ -389,3 +390,18 @@ def test_reviewer_choice_of_an_unknown_option_is_ignored(pr):
     head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
     front = fm.parse(git(pr["origin"], "show", f"{head}:specs/{PBI}/product.md"))
     assert front["decisions"]["Q1"] == "A (default)" and "Q7" not in front["decisions"]
+
+
+def test_stamp_keeps_the_place_of_a_reviewer_choice(tmp_path, cfg):
+    """G39: the reviewer's choice replaces the default where it stands; it does not move to the end."""
+    q2 = ("\n### Q2. Who can unlock?\nWhy it matters: support load.\n\n| Option | Result | Cost |\n|---|---|---|\n"
+          "| A. Support | Safe | Calls |\n| B. The user by email | Fast | Risk |\n\nDefault used: A\n")
+    p = tmp_path / "specs" / PBI / "product.md"
+    p.parent.mkdir(parents=True)
+    body = (FIXTURES / "product.md").read_text() + q2
+    p.write_text(fm.dump({"decisions": {"Q-01": "A (default)", "Q2": "A (default)"}}, body))
+    chosen = [{"qid": "Q1", "option": "B", "author": "ann", "path": f"specs/{PBI}/product.md"},
+              {"qid": "Q2", "option": "C", "author": "ann", "path": None}]   # C is not an option: ignored
+    ops.stamp(cfg, "po", PBI, tmp_path, tmp_path, "HEAD", chosen=chosen, pr=9)
+    decisions = fm.parse(p.read_text())["decisions"]
+    assert list(decisions.items()) == [("Q1", "B (reviewer ann, PR #9)"), ("Q2", "A (default)")]

@@ -63,18 +63,21 @@ DECISION_RE = re.compile(r"^[ \t]*[*_]*(Q-?\d+)[*_]*[ \t]*[:=][ \t]*[*_]*([A-Za-
 
 
 def reviewer_decisions(items: list[dict]) -> list[dict]:
-    """`Q2: B` lines in the human comments of the open items, oldest first (a later one wins).
-    A thread item carries its file path: its choices apply to that file only."""
-    out = []
+    """`Q2: B` lines in the human comments of the open items: the latest one per question and
+    file (G39: a thread repeats its earlier comments). A thread item carries its file path:
+    its choices apply to that file only."""
+    out: dict[tuple, dict] = {}
     for it in items:
         for c in it.get("conversation") or []:
             if c.get("harness"):
                 continue
             for m in DECISION_RE.finditer(c.get("body") or ""):
                 digits = "".join(ch for ch in m.group(1) if ch.isdigit())
-                out.append({"qid": f"Q{int(digits)}", "option": m.group(2).upper(),
-                            "author": c.get("author") or "reviewer", "path": it.get("path")})
-    return out
+                d = {"qid": f"Q{int(digits)}", "option": m.group(2).upper(),
+                     "author": c.get("author") or "reviewer", "path": it.get("path")}
+                out.pop((d["qid"], d["path"]), None)   # re-insert: the order follows the latest choice
+                out[(d["qid"], d["path"])] = d
+    return list(out.values())
 
 
 def open_items(data: dict) -> list[dict]:
