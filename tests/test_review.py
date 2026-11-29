@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from harness import config as hc
+from harness import frontmatter as fm
 from harness import review
 from harness import runner
 from harness.ci import steps
@@ -353,3 +354,38 @@ def test_summary_next_step_follows_agent_runs(pr, capsys):
     out = capsys.readouterr().out
     assert "after a new review comment, run: harness respond --pr 9" in out
     assert "starts the agent again (CI)" not in out
+
+
+# ---------------------------------------------------------------- reviewer decisions (G38)
+
+def test_reviewer_decisions_read_only_lines_of_their_own():
+    items = review.open_items({"threads": [thread(100, "Q1: A", "q-01 = b")],
+                               "conversation": [conv(500, "**Q3: C**\nQ4: because of the cost", created="2026-11-28T12:00:00Z")],
+                               "reviews": []})
+    got = review.reviewer_decisions(items)
+    assert [(d["qid"], d["option"], d["path"]) for d in got] == [
+        ("Q1", "A", "specs/123/product.md"), ("Q1", "B", "specs/123/product.md"), ("Q3", "C", None)]
+    harness_reply = thread(200, "Why?", "Q1: B\n\n" + M("t200", "r1"), "ok")
+    assert review.reviewer_decisions(review.open_items({"threads": [harness_reply]})) == []
+
+
+def test_review_run_records_the_reviewer_choice(pr):
+    """G38: a reviewer writes `Q1: B`. The harness writes it into decisions; nobody sets it twice."""
+    pr["adapter"].review["threads"] = [thread(100, "Q1: B")]
+    assert review_run(pr) == 0
+    ctx = only_run(pr["audit"])
+    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    front = fm.parse(git(pr["origin"], "show", f"{head}:specs/{PBI}/product.md"))
+    assert front["decisions"]["Q1"] == "B (reviewer ann, PR #9)"
+    body = next(c for c in pr["adapter"].calls if c[0] == "reply_thread")[2]
+    assert f"commit {head[:7]}" in body
+    events = [json.loads(x) for x in (Path(ctx.audit_dir) / "events.jsonl").read_text().splitlines()]
+    assert [(e["item"], e["result"]) for e in events if e["event"] == "reviewer_decision"] == [("Q1", "B")]
+
+
+def test_reviewer_choice_of_an_unknown_option_is_ignored(pr):
+    pr["adapter"].review["threads"] = [thread(100, "Q1: Z"), thread(300, "Q7: A")]
+    assert review_run(pr) == 0
+    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    front = fm.parse(git(pr["origin"], "show", f"{head}:specs/{PBI}/product.md"))
+    assert front["decisions"]["Q1"] == "A (default)" and "Q7" not in front["decisions"]

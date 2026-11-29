@@ -246,10 +246,11 @@ and the runner posts them after the push (P4).
 |---|---|
 | Trigger | Every human review (commented or changes requested) or PR comment on a harness branch. Not approvals, bots or the harness's own replies. |
 | Open items | Unresolved threads whose last comment is by a person. PR comments and review bodies that no harness reply names. |
-| Reply actions | `changed` (with the commit SHA), `answered`, `declined` (reason and one fact), `question` |
+| Reply actions | `changed`, `answered`, `declined` (reason and one fact), `question` |
 | Reply budget | ≤ 5 lines (`budgets.review_reply_lines`), STE rules. One reply per open item. `changed` needs a change. |
+| Commit | Every reply of a run that pushed names the commit: `(answered, commit aa6586c)`. |
 | Marker | `<!-- harness:reply-to:<item id> run:<run_id> -->` on every reply. The harness finds its own replies by it. |
-| Decisions | A choice in a comment does not change `decisions`. The reply asks the reviewer to set it. |
+| Decisions | A reviewer chooses an option with a line of its own: `Q2: B`. The harness writes it into `decisions` (`B (reviewer <login>, PR #<n>)`) when it commits; a thread choice applies to that thread's file. An unknown question or option is ignored. The agent changes the text to match. |
 | Loop guard | `review.max_agent_rounds` (default 5) agent rounds per PR, then `needs-human`. |
 | Nothing to answer | The run stops before the agent. No cost. |
 

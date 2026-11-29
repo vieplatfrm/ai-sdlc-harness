@@ -28,11 +28,11 @@ jobs:
     if: >-
       github.event_name == 'push' ||
       (github.event_name == 'pull_request' && github.event.action != 'closed')
-    uses: <org>/ai-sdlc-harness/.github/workflows/validate.yml@v1.3.4
+    uses: <org>/ai-sdlc-harness/.github/workflows/validate.yml@v1.3.5
     with:
       kind: code
       harness_repo: <org>/ai-sdlc-harness
-      harness_ref: v1.3.4
+      harness_ref: v1.3.5
       specs_repo: <org>/<specs-repo> # the config and the specs live there
       setup_command: "" # for example: dotnet restore && npm ci
     secrets: inherit

@@ -323,7 +323,11 @@ def finish(step: Step, open_pr: bool = True) -> dict:
 
     branch, base = step.branches()
     specs_ref = gitutil.merged_ref(sd, (step.cfg.get("repos") or {}).get("specs_default_branch", "main"))
-    ops.stamp(step.cfg, step.role, step.pbi, wd, sd, specs_ref, task=step.task)
+    chosen = review.reviewer_decisions(rv.get("items") or []) if rv else []
+    ops.stamp(step.cfg, step.role, step.pbi, wd, sd, specs_ref, task=step.task, chosen=chosen,
+              pr=step.pr_number)
+    for c in chosen:
+        step.audit("reviewer_decision", step="finish", item=c["qid"], result=c["option"], author=c["author"])
 
     # The final exit gate runs here again, outside the agent (P11).
     reports = ops.exit_gate(step.cfg, step.role, step.pbi, sd if step.role != "dev" else wd, task=step.task,

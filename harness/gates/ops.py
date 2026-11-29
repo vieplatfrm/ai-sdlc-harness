@@ -84,10 +84,12 @@ def exit_gate(cfg: dict, role: str, pbi, repo: Path, task=None, code_repo: Path 
 # ---------------------------------------------------------------- stamp (P13, P14)
 
 def stamp(cfg: dict, role: str, pbi, work_dir: Path, specs_repo: Path, specs_ref: str,
-          task=None, status: str = "approved") -> list[str]:
+          task=None, status: str = "approved", chosen: list[dict] | None = None,
+          pr=None) -> list[str]:
     """Write the harness-owned front matter into each output: artifact, pbi,
-    status, harness_version, upstream SHAs of the role's inputs, and default
-    decisions for questions that have none. The agent does not write these."""
+    status, harness_version, upstream SHAs of the role's inputs, the reviewers' choices
+    (`chosen`, from review.reviewer_decisions, G38) and default decisions for questions
+    that have none. The agent does not write these."""
     upstream = {}
     for inp in hc.role_inputs(cfg, role):
         if inp.kind != "file":
@@ -108,6 +110,15 @@ def stamp(cfg: dict, role: str, pbi, work_dir: Path, specs_repo: Path, specs_ref
                 data, body = None, text
             data = dict(data or {})
             decisions = dict(data.get("decisions") or {})
+            rel = p.relative_to(work_dir).as_posix()
+            options = {fm.normalize_qid(q.qid): q.options for q in md.questions(body)}
+            for c in chosen or []:
+                if c.get("path") not in (None, rel) or c["option"] not in options.get(c["qid"], []):
+                    continue
+                for key in [k for k in decisions if fm.normalize_qid(str(k)) == c["qid"]]:
+                    del decisions[key]
+                where = f", PR #{pr}" if pr else ""
+                decisions[c["qid"]] = f"{c['option']} (reviewer {c['author']}{where})"
             for q in md.questions(body):
                 if fm.decision_value(decisions, q.qid) is None and q.default:
                     decisions[fm.normalize_qid(q.qid)] = f"{q.default} (default)"
