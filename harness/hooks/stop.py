@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from harness import gitutil  # noqa: E402
+from harness import handoffs  # noqa: E402
 from harness import review  # noqa: E402
 from harness import validators as v  # noqa: E402
 from harness.gates import ops  # noqa: E402
@@ -52,7 +53,9 @@ def check(run: common.Run, cfg: dict) -> list[str]:
     rv = review.read_review(root)
     if rv:  # a review run: one reply per open item; the PR description is optional
         lines += review.check_replies(cfg, rv, review.read_replies(root),
-                                      review.outputs_changed(root, rv.get("head_sha", "")))
+                                      review.outputs_changed(root, rv.get("head_sha", "")), role=run.role)
+    if run.role != "dev":  # G41: answer every open handoff to this role
+        lines += handoffs.check_answers(cfg, handoffs.open_for(root, run.pbi, run.role), handoffs.read_answers(root))
     if not pr.is_file():
         if not rv:
             lines.append(f"{ops.PR_DESCRIPTION}: missing. Write the PR description (section 4.1 format)")

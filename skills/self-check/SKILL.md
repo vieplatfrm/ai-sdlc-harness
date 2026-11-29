@@ -12,7 +12,10 @@ python3 "$HARNESS_HOME/harness/gates/gate.py" pr --file .harness/pr-description.
 ```
 
 In a review run (`.harness/review.json` exists), also run
-`python3 "$HARNESS_HOME/harness/gates/gate.py" replies`. The PR description is optional then.
+`python3 "$HARNESS_HOME/harness/gates/gate.py" replies --role "$HARNESS_ROLE"`. The PR description is optional then.
+
+If your prompt names open handoffs, also run
+`python3 "$HARNESS_HOME/harness/gates/gate.py" handoffs --role "$HARNESS_ROLE" --pbi "$HARNESS_PBI"`.
 
 For the Developer, add `--task "$HARNESS_TASK" --code-repo . --base origin/develop`.
 

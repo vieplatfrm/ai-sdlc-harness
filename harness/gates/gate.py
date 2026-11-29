@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -121,11 +122,25 @@ def cmd_replies(args) -> int:
     if rv is None:
         raise UsageError(f"{work / review.REVIEW_FILE} not found: this is not a review run")
     problems = review.check_replies(cfg, rv, review.read_replies(work),
-                                    review.outputs_changed(work, rv.get("head_sha", "")))
+                                    review.outputs_changed(work, rv.get("head_sha", "")), role=args.role)
     for line in problems:
         print(f"[error] replies: {line}")
     if not problems:
         print(f"PASS  {len(rv.get('items') or [])} item(s) answered")
+    return 1 if problems else 0
+
+
+def cmd_handoffs(args) -> int:
+    """Check the agent's answers to the open handoffs to its role (G41)."""
+    from harness import handoffs
+    cfg = _load(args)
+    work = Path(args.dir)
+    open_h = handoffs.open_for(work, args.pbi, args.role)
+    problems = handoffs.check_answers(cfg, open_h, handoffs.read_answers(work))
+    for line in problems:
+        print(f"[error] handoffs: {line}")
+    if not problems:
+        print(f"PASS  {len(open_h)} open handoff(s) answered")
     return 1 if problems else 0
 
 
@@ -293,8 +308,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_pr)
 
     sp = common(sub.add_parser("replies", help="check the replies of a review run"), role=False, pbi=False)
+    sp.add_argument("--role", default=os.environ.get("HARNESS_ROLE"), help="checks a handoff's 'to' (G41)")
     sp.add_argument("--dir", default=".", help="the work folder (default: .)")
     sp.set_defaults(fn=cmd_replies)
+
+    sp = common(sub.add_parser("handoffs", help="check the answers to the open handoffs to a role"))
+    sp.add_argument("--dir", default=".", help="the work folder (default: .)")
+    sp.set_defaults(fn=cmd_handoffs)
 
     sp = common(sub.add_parser("validate", help="run named validators on one file"), role=False, pbi=False)
     sp.add_argument("--file", required=True)

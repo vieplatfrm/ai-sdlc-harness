@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from harness import config as hc
+from harness.handoffs import ANSWERS_FILE as HANDOFF_ANSWERS
+from harness.handoffs import FILE as HANDOFFS_FILE
 from harness.review import REPLIES_FILE
 from harness import frontmatter as fm
 from harness import gitutil
@@ -15,7 +17,7 @@ from harness import markdown as md
 from harness import validators as v
 
 PR_DESCRIPTION = ".harness/pr-description.md"   # agent writes it, never committed
-AGENT_FILES = (PR_DESCRIPTION, REPLIES_FILE)    # harness files the agent writes (never committed)
+AGENT_FILES = (PR_DESCRIPTION, REPLIES_FILE, HANDOFF_ANSWERS)   # harness files the agent writes (never committed)
 SPEC_BRANCH_RE = re.compile(r"spec/(?P<pbi>[\w.-]+)/(?P<role>[\w-]+)")
 FEATURE_BRANCH_RE = re.compile(r"feature/(?P<pbi>[\w.]+)-(?P<task>T-?\d+)")
 
@@ -210,7 +212,7 @@ def scope(cfg: dict, role: str, pbi, repo: Path, base: str, head: str = "HEAD",
     out = gitutil.git(repo, "diff", "--name-only", f"{base}...{head}")
     bad = []
     for f in out.splitlines():
-        if not f or f in AGENT_FILES:
+        if not f or f in AGENT_FILES or f == HANDOFFS_FILE.format(pbi=pbi):  # the harness writes handoffs.md
             continue
         if not hc.allowed_write(cfg, role, f, pbi, task):
             bad.append(f)

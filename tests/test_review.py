@@ -165,8 +165,10 @@ if edit:
     p = Path("specs") / os.environ["HARNESS_PBI"] / "product.md"
     p.write_text(p.read_text().replace(old, new, 1))
 action = os.environ.get("FAKE_ACTION", "answered")
+extra = {{"to": os.environ.get("FAKE_TO", "ba"), "request": "Draw a user-flow diagram."}} if action == "handoff" else {{}}
 Path(".harness/replies.json").write_text(json.dumps(
-    [{{"id": i["id"], "action": action, "body": "The scope section covers this case."}} for i in rv["items"]]))
+    [{{"id": i["id"], "action": action, "body": "The scope section covers this case.", **extra}}
+     for i in rv["items"]]))
 print(json.dumps({{"type": "result", "subtype": "success", "num_turns": 2, "total_cost_usd": 0.05}}))
 """
 

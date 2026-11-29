@@ -151,3 +151,13 @@ def test_stop_passes_with_valid_output(agent_env, specs_repo, merge_role):
     assert out == {}, out
     front = fm.parse((d / "solution.md").read_text())
     assert front["status"] == "approved" and "requirements.md" in front["upstream"]
+
+
+def test_stop_asks_for_the_open_handoffs(agent_env, specs_repo, merge_role):
+    """G41: the Stop hook does not pass while a handoff to the role has no answer."""
+    from harness import handoffs
+    merge_role(specs_repo, "po")
+    merge_role(specs_repo, "ba")
+    handoffs.add(specs_repo, PBI, "po", "sa", "Name the cache.", "PR #8 r1 (ann)")
+    out = run_hook("stop.py", {"session_id": "s1", "cwd": str(specs_repo), "stop_hook_active": False}, agent_env)
+    assert out["decision"] == "block" and "H-01" in out["reason"]

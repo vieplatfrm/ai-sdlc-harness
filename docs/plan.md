@@ -251,6 +251,8 @@ and the runner posts them after the push (P4).
 | Commit | Every reply of a run that pushed names the commit: `(answered, commit aa6586c)`. |
 | Marker | `<!-- harness:reply-to:<item id> run:<run_id> -->` on every reply. The harness finds its own replies by it. |
 | Decisions | A reviewer chooses an option with a line of its own: `Q2: B`. The harness writes it into `decisions` (`B (reviewer <login>, PR #<n>)`) when it commits; a thread choice applies to that thread's file. An unknown question or option is ignored. The agent changes the text to match. |
+| Handoff | A later role owns the request (for example, the BA draws the user-flow diagram). The reply has action `handoff`, `to` (a later spec role) and `request` (one line). The harness adds a row `H-nn` to `specs/<pbi>/handoffs.md` and commits it with the PR; the reply names the id. Only the harness writes that file. |
+| Handoff answer | The role named in `to` sees its open handoffs in its prompt and answers each one in `.harness/handoff-answers.json` (`done` or `declined`, ≤ 5 lines). The Stop hook and finish do not pass without an answer. The harness writes the answer into the file. |
 | Loop guard | `review.max_agent_rounds` (default 5) agent rounds per PR, then `needs-human`. |
 | Nothing to answer | The run stops before the agent. No cost. |
 
