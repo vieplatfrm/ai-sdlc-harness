@@ -92,6 +92,11 @@ def _print_findings(reports, as_json: bool) -> int:
 def cmd_exit(args) -> int:
     cfg = _load(args)
     today = dt.date.fromisoformat(args.today) if args.today else None
+    if args.stamp:  # G40: write the harness front matter first, as the Stop hook does
+        specs = Path(args.repo).resolve()
+        work = Path(args.code_repo).resolve() if args.role == "dev" and args.code_repo else specs
+        ref = gitutil.default_branch(specs, (cfg.get("repos") or {}).get("specs_default_branch", "main"))
+        ops.stamp(cfg, args.role, args.pbi, work, specs, gitutil.resolve_ref(specs, ref), task=args.task)
     reports = ops.exit_gate(cfg, args.role, args.pbi, Path(args.repo).resolve(), task=args.task,
                             code_repo=Path(args.code_repo).resolve() if args.code_repo else None,
                             base=args.base, head=args.head, today=today)
@@ -279,6 +284,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--base")
     sp.add_argument("--head")
     sp.add_argument("--today", help="YYYY-MM-DD, for budget enforcement tests")
+    sp.add_argument("--stamp", action="store_true",
+                    help="write the harness front matter first, as the Stop hook does (agent self-check)")
     sp.set_defaults(fn=cmd_exit)
 
     sp = common(sub.add_parser("pr", help="validate a PR description"), role=False, pbi=False)
