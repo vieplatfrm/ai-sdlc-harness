@@ -198,3 +198,21 @@ def test_ci_code_pr_reads_config_from_the_specs_repo(specs_repo, tmp_path):
     proc = subprocess.run(GATE + args, capture_output=True, text=True)
     # The config loaded from the specs repo, and lint and tests are the code repo's own commands.
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_exit_stamp_writes_the_harness_front_matter_first(specs_repo, merge_role):
+    """G40: an agent's self-check failed on front matter only the harness writes."""
+    from tests.conftest import FIXTURES
+    merge_role(specs_repo, "po")
+    dst = specs_repo / "specs" / PBI / "requirements.md"
+    text = (FIXTURES / "requirements.md").read_text()
+    dst.write_text(fm.split(text)[1] if text.startswith("---") else text)   # as the agent writes it
+
+    def exit_gate(*extra):
+        return subprocess.run(GATE + ["exit", "--role", "ba", "--pbi", PBI, "--repo", str(specs_repo), *extra],
+                              capture_output=True, text=True)
+    plain = exit_gate()
+    assert plain.returncode != 0 and "[error] frontmatter:" in plain.stdout
+    stamped = exit_gate("--stamp")
+    assert "frontmatter:" not in stamped.stdout, stamped.stdout
+    assert fm.parse(dst.read_text())["artifact"] == "requirements"
