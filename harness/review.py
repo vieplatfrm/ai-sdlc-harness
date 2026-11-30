@@ -180,10 +180,34 @@ def read_replies(work_dir: Path):
     return data.get("replies") if isinstance(data, dict) else data
 
 
+def hands_off(reply: dict) -> bool:
+    """G42: a reply hands work to a later role when its action is `handoff` or it has `to`/`request`.
+    So a `changed` or `answered` reply can do its own part and pass the rest on."""
+    return isinstance(reply, dict) and (reply.get("action") == "handoff"
+                                        or bool(reply.get("to") or reply.get("request")))
+
+
+_DEFERS_RE = r"\b(?:chooses?|decides?|selects?|picks?|will (?:choose|decide|select|pick|design|define))\b"
+
+
+def defers_to(body: str, later: list[str]) -> str | None:
+    """G42: the later role that a reply says will choose or decide something, if any."""
+    names = {r.upper(): r for r in later}
+    names.update({"QE": r for r in later if r.startswith("qe")})
+    if not names:
+        return None
+    role_re = re.compile(r"\b(" + "|".join(sorted(map(re.escape, names), key=len, reverse=True)) + r")\b")
+    for sentence in re.split(r"(?<=[.!?])\s+", body):
+        m = role_re.search(sentence)
+        if m and re.search(_DEFERS_RE, sentence[m.end():], re.I):
+            return names[m.group(1)]
+    return None
+
+
 def reply_body(label: str, reply: dict, item: dict, run_id: str, sha: str | None = None) -> str:
     """The comment the harness posts for one reply."""
     head = f"**{label} agent** ({reply['action']}"
-    if reply["action"] == "handoff" and reply.get("handoff_id"):
+    if reply.get("handoff_id"):   # G42: any reply can hand off
         head += f" to {str(reply.get('to', '')).upper()}, {reply['handoff_id']}"
     head += f", commit {sha[:7]})" if sha else ")"   # G37: any reply of a run that pushed names the commit
     quote = ""
@@ -230,9 +254,15 @@ def check_replies(cfg: dict, review: dict, replies, changed: bool, role: str | N
                 if f.severity == v.ERROR]
         if r.get("action") == "changed" and not changed:
             out.append(f"reply {rid}: action 'changed', but your outputs have no change")
-        if r.get("action") == "handoff":
-            from harness import handoffs
-            later = handoffs.later_roles(cfg, role) if role else []
+        from harness import handoffs
+        later = handoffs.later_roles(cfg, role) if role else []
+        if not hands_off(r):
+            who = defers_to(body, later)
+            if who:
+                out.append(f"reply {rid}: it says that the {who.upper()} chooses or decides something. "
+                           f"Pass it on: add 'to': '{who}' and 'request' (one line), and the harness records "
+                           "it in handoffs.md. Or remove that sentence (review-reply skill)")
+        else:
             if r.get("to") not in later:
                 out.append(f"reply {rid}: a handoff needs 'to': one of the later spec roles "
                            f"({', '.join(later) or 'none'})")

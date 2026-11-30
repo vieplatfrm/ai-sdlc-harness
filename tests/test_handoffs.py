@@ -99,3 +99,32 @@ def test_answered_handoffs_are_closed_in_the_file(env, monkeypatch):  # noqa: F8
     ctx = only_run(env["audit"])
     events = [json.loads(x) for x in (Path(ctx.audit_dir) / "events.jsonl").read_text().splitlines()]
     assert [e["item"] for e in events if e["event"] == "handoff_answered"] == ["H-01"]
+
+
+def test_a_reply_that_names_a_later_role_must_hand_off(cfg):
+    """G42: the BA replied "The SA chooses it in the architecture spec" with no handoff (ai-sdlc-spec#14)."""
+    rv = {"items": [{"id": "c1", "kind": "comment", "conversation": [{"author": "ann", "body": "Which cache?"}]}]}
+    words = {"id": "c1", "action": "changed",
+             "body": "I added REQ-17. The cache product is a design choice. The SA chooses it in the architecture spec."}
+    got = review.check_replies(cfg, rv, [words], True, role="ba")
+    assert got and "the SA chooses or decides" in got[0] and "'to': 'sa'" in got[0]
+    passed_on = {**words, "to": "sa", "request": "Choose the cache for the product list and say why."}
+    assert review.check_replies(cfg, rv, [passed_on], True, role="ba") == []
+    tested = {**words, "body": "I added REQ-17. QE tests it."}
+    assert review.check_replies(cfg, rv, [tested], True, role="ba") == []
+    assert review.defers_to("The SA will decide the index.", ["sa", "qe1"]) == "sa"
+    assert review.defers_to("The PO chose B.", ["sa"]) is None
+
+
+def test_a_changed_reply_can_also_hand_off(pr, monkeypatch):  # noqa: F811
+    """G42: one reply does its own part (changed) and passes the rest on (to/request)."""
+    monkeypatch.setenv("FAKE_ACTION", "changed")
+    monkeypatch.setenv("FAKE_EDIT", "- Captcha.|- Captcha on the login page.")
+    monkeypatch.setenv("FAKE_HANDOFF", "1")
+    pr["adapter"].review["threads"] = []
+    assert review_run(pr) == 0
+    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    text = git(pr["origin"], "show", f"{head}:{handoffs.path(PBI)}")
+    assert "| H-01 | po | ba | Draw a user-flow diagram. |" in text
+    body = next(c for c in pr["adapter"].calls if c[0] == "comment_pr")[1]
+    assert f"(changed to BA, H-01, commit {head[:7]})" in body
