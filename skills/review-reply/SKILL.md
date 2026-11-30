@@ -49,8 +49,8 @@ outputs from the earlier run are in place.
 - `changed` needs a real change in your outputs. The validator checks this.
 - Do not resolve threads, post comments or call `gh`. The runner posts your replies, after the push.
 - Do not write front matter facts. A reviewer chooses an Open Question option with a line of its own, such
-  as `Q2: B`. The harness writes that choice into `decisions` when it commits. Change the text to match the
-  choice. Do not ask the reviewer to set it again. If the choice is not on a line of its own, ask the
+  as `Q2: B`. The harness writes that choice into `decisions` and into the question's `Default used:` and
+  `Reviewer action:` lines when it commits. Change the rest of the text to match the choice. Do not ask the reviewer to set it again. If the choice is not on a line of its own, ask the
   reviewer to write it as `Q2: B`.
 - A reviewer's decision wins over your earlier choice. If it breaks a rule of the harness, use `declined` and
   name the rule.

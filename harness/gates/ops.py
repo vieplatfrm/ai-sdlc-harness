@@ -85,6 +85,28 @@ def exit_gate(cfg: dict, role: str, pbi, repo: Path, task=None, code_repo: Path 
 
 # ---------------------------------------------------------------- stamp (P13, P14)
 
+_DEFAULT_LINE = re.compile(r"^\s*[*_]*Default used:?[*_]*:?")
+_ACTION_LINE = re.compile(r"^\s*[*_]*Reviewer action:?[*_]*:?")
+
+
+def mark_choice(body: str, qid: str, option: str, value: str) -> str:
+    """G45: a reviewer's choice also goes into the question's own `Default used:` and
+    `Reviewer action:` lines, so the text and `decisions` say the same."""
+    lines, inside = body.split("\n"), False
+    for i, line in enumerate(lines):
+        m = md.QUESTION_RE.match(line)
+        if m:
+            inside = fm.normalize_qid(m.group(1).replace("-", "")) == qid
+            continue
+        if md.HEADING_RE.match(line):
+            inside = False
+        elif inside and _DEFAULT_LINE.match(line):
+            lines[i] = f"Default used: {value}"
+        elif inside and _ACTION_LINE.match(line):
+            lines[i] = f"Reviewer action: none. The reviewer chose {option}."
+    return "\n".join(lines)
+
+
 def stamp(cfg: dict, role: str, pbi, work_dir: Path, specs_repo: Path, specs_ref: str,
           task=None, status: str = "approved", chosen: list[dict] | None = None,
           pr=None) -> list[str]:
@@ -119,6 +141,7 @@ def stamp(cfg: dict, role: str, pbi, work_dir: Path, specs_repo: Path, specs_ref
                     continue
                 where = f", PR #{pr}" if pr else ""
                 value = f"{c['option']} (reviewer {c['author']}{where})"
+                body = mark_choice(body, c["qid"], c["option"], value)   # G45: the text says it too
                 if any(fm.normalize_qid(str(k)) == c["qid"] for k in decisions):  # keep its place (G39)
                     decisions = {(c["qid"] if fm.normalize_qid(str(k)) == c["qid"] else k):
                                  (value if fm.normalize_qid(str(k)) == c["qid"] else v)
