@@ -237,7 +237,7 @@ def cmd_ci(args) -> int:
         m = ops.FEATURE_BRANCH_RE.fullmatch(branch)
         if m:
             reports += ops.exit_gate(cfg, "dev", m.group("pbi"), repo, task=m.group("task"),
-                                     code_repo=code, base=args.base, head=args.head)
+                                     code_repo=code, base=args.base, head=args.head, branch=branch)
         else:
             ctx = v.Context(cfg=cfg, repo_dir=code, code_repo=code)
             reports.append(ops.OutputReport("code:lint+tests", v.run(["lint", "tests"], ctx)))

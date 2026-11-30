@@ -51,7 +51,8 @@ class OutputReport:
 
 
 def exit_gate(cfg: dict, role: str, pbi, repo: Path, task=None, code_repo: Path | None = None,
-              base: str | None = None, head: str | None = None, today=None) -> list[OutputReport]:
+              base: str | None = None, head: str | None = None, today=None,
+              branch: str | None = None) -> list[OutputReport]:
     """Run exactly the validators listed for each output (section 6). A missing
     output that is not optional fails."""
     reports: list[OutputReport] = []
@@ -60,7 +61,7 @@ def exit_gate(cfg: dict, role: str, pbi, repo: Path, task=None, code_repo: Path 
         if out.paths:  # code output: commits, lint, tests run once for the repo
             if out.validators:
                 ctx = v.Context(cfg=cfg, role=role, pbi=str(pbi), task=task, repo_dir=root,
-                                code_repo=root, base=base, head=head,
+                                code_repo=root, base=base, head=head, branch=branch,
                                 **({"today": today} if today else {}))
                 reports.append(OutputReport(f"{out.repo}:{','.join(out.paths)}",
                                             v.run(out.validators, ctx)))
@@ -77,7 +78,7 @@ def exit_gate(cfg: dict, role: str, pbi, repo: Path, task=None, code_repo: Path 
             p = Path(path)
             ctx = v.Context(cfg=cfg, path=p, text=p.read_text(encoding="utf-8"),
                             template=out.template, role=role, pbi=str(pbi), task=task,
-                            repo_dir=root, code_repo=code_repo, base=base, head=head,
+                            repo_dir=root, code_repo=code_repo, base=base, head=head, branch=branch,
                             **({"today": today} if today else {}))
             reports.append(OutputReport(str(p.relative_to(root)), v.run(out.validators, ctx)))
     return reports
