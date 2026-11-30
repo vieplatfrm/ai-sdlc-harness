@@ -213,7 +213,9 @@ def reply_body(label: str, reply: dict, item: dict, run_id: str, sha: str | None
     quote = ""
     if item["kind"] != "thread":  # a PR comment does not sit under the comment it answers
         last = item["conversation"][-1]
-        first = next((ln for ln in (last.get("body") or "").splitlines() if ln.strip()), "")
+        lines = [ln for ln in (last.get("body") or "").splitlines() if ln.strip()]
+        # G43: a comment that quotes an earlier reply starts with "> …"; quote the reviewer's own words
+        first = next((ln for ln in lines if not ln.lstrip().startswith(">")), lines[0] if lines else "")
         quote = f"> {last.get('author')}: {first[:120]}\n\n"
     return f"{quote}{head}: {reply['body'].strip()}\n\n{marker(item['id'], run_id)}"
 
