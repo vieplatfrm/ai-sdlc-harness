@@ -51,6 +51,12 @@ def strip_text_heredocs(cmd: str) -> str:
     return TEXT_HEREDOC_RE.sub(lambda m: m.group("head") + m.group("tag"), cmd)
 
 
+def strip_quoted_text_heredocs(cmd: str) -> str:
+    """G49: the text of `cat <<'EOF'` is not run and not expanded, so "loadConfig(env)" in dev notes
+    is not the `env` command. With an unquoted tag the shell expands `$GITHUB_TOKEN`: kept."""
+    return TEXT_HEREDOC_RE.sub(lambda m: m.group("head") + m.group("tag") if m.group("q") else m.group(0), cmd)
+
+
 def deny(reason: str) -> None:
     common.emit({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                                         "permissionDecision": "deny",
@@ -220,7 +226,7 @@ def host_allowed(host: str, allow: list[str]) -> bool:
 def check_bash(cmd: str, run: common.Run, cfg: dict) -> str | None:
     if touches_audit(cmd, run):
         return "the audit folder is read-only for agents"
-    if SECRET_CMD_RE.search(cmd):
+    if SECRET_CMD_RE.search(strip_quoted_text_heredocs(cmd)):
         return "reading secrets or the environment is blocked"
     if re.search(r"\bgh\s+pr\s+merge\b|/pulls/\d+/merge\b|\bmergePullRequest\b", cmd):
         return "agents cannot merge. A human merges at the PR gate (P10)"

@@ -46,6 +46,7 @@ class Context:
     code_repo: Path | None = None
     base: str | None = None             # base ref for commit checks
     head: str | None = None
+    branch: str | None = None           # PR head branch, when HEAD is detached (CI, G48)
     today: dt.date = field(default_factory=dt.date.today)
     _fm: dict | None = None
     _body: str | None = None

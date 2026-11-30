@@ -229,6 +229,13 @@ def test_commits_validator_on_repo(tmp_path, cfg):
     # G48: the Stop hook passes head="HEAD"; the branch is the checked-out one, not "HEAD"
     at_head = v.Context(cfg=cfg, code_repo=repo, base="develop", head="HEAD", pbi="123", task="T-01")
     assert errors(v.run(["commits"], at_head)) == []
+    # G48 in CI: a detached merge commit; the workflow gives the PR branch (--branch)
+    git(repo, "checkout", "-q", "--detach")
+    assert any("not 'HEAD'" in f for f in errors(v.run(["commits"], at_head)))
+    in_ci = v.Context(cfg=cfg, code_repo=repo, base="develop", head="HEAD", branch="feature/123-T-01",
+                      pbi="123", task="T-01")
+    assert errors(v.run(["commits"], in_ci)) == []
+    git(repo, "checkout", "-q", "feature/123-T-01")
     (repo / "c.txt").write_text("c\n")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "wip")
