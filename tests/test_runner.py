@@ -419,3 +419,10 @@ def test_workspace_instruction_is_loaded_and_checked(env):
     assert any(p.as_posix().endswith("workspace/in-place.md") for p in select(cfg, "dev"))
     cfg["instructions"]["workspace"] = "somewhere"
     assert any("instructions.workspace" in e for e in hc.check_config(cfg))
+
+
+def test_summary_names_the_pr_a_first_run_opened(env, capsys):
+    """G44: after `harness run` opened PR #9, the next step said `harness respond --pr <n>`."""
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    out = capsys.readouterr().out
+    assert "harness respond --pr 9" in out and "--pr <n>" not in out
