@@ -407,3 +407,13 @@ def test_stamp_keeps_the_place_of_a_reviewer_choice(tmp_path, cfg):
     ops.stamp(cfg, "po", PBI, tmp_path, tmp_path, "HEAD", chosen=chosen, pr=9)
     decisions = fm.parse(p.read_text())["decisions"]
     assert list(decisions.items()) == [("Q1", "B (reviewer ann, PR #9)"), ("Q2", "A (default)")]
+
+
+def test_reply_quotes_the_reviewers_own_words():
+    """G43: the reviewer quoted the agent's earlier reply, then asked a new question (ai-sdlc-spec#14)."""
+    item = {"id": "c1", "kind": "comment", "conversation": [{"author": "ann", "body":
+            "> > ann: Which cache?\n>\n> **BA agent** (changed): The SA chooses it.\n\nWho decides the cache?"}]}
+    body = review.reply_body("BA", {"action": "answered", "body": "The SA."}, item, "run1")
+    assert body.startswith("> ann: Who decides the cache?\n")
+    only_quote = {**item, "conversation": [{"author": "ann", "body": "> earlier text"}]}
+    assert review.reply_body("BA", {"action": "answered", "body": "x"}, only_quote, "r").startswith("> ann: > earlier text")
