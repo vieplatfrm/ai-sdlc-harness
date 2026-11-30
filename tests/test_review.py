@@ -435,5 +435,5 @@ def test_stamp_writes_the_reviewer_choice_into_the_question_text(tmp_path, cfg):
     q = {x.qid: x for x in md.questions(body)}
     # The default stays A: B is the reviewer's choice over it, not a new default
     assert q["Q2"].default == "A" and q["Q1"].default == "A"
-    assert "Default used: A\nReviewer action: none. Chosen: B (reviewer ann, PR #9)." in body
+    assert "Default used: A\nReviewer action: B (reviewer ann, PR #9)\n" in body
     assert fm.parse(p.read_text())["decisions"]["Q2"] == "B (reviewer ann, PR #9)"

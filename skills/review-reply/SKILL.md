@@ -50,7 +50,7 @@ outputs from the earlier run are in place.
 - Do not resolve threads, post comments or call `gh`. The runner posts your replies, after the push.
 - Do not write front matter facts. A reviewer chooses an Open Question option with a line of its own, such
   as `Q2: B`. The harness writes that choice into `decisions` and into the question's `Reviewer action:`
-  line (`Chosen: B (reviewer …)`) when it commits. Do not change `Default used:`: it records your default,
+  line (`Reviewer action: B (reviewer …)`, the same value) when it commits. Do not change `Default used:`: it records your default,
   and the reviewer's choice overrides it. Change the rest of the text (requirements, tasks, scenarios) to
   match the choice. Do not ask the reviewer to set it again. If the choice is not on a line of its own, ask
   the reviewer to write it as `Q2: B`.
