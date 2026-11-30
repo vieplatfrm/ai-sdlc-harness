@@ -94,8 +94,9 @@ def check_commits(ctx: Context) -> list[Finding]:
             out.append(Finding(v, f"{sha[:8]}: {n_lines} lines changed, limit {max_lines}"))
         if n_files > max_files:
             out.append(Finding(v, f"{sha[:8]}: {n_files} files changed, limit {max_files}"))
-    branch = ctx.head if ctx.head and not re.fullmatch(r"[0-9a-f]{7,40}", ctx.head) else \
-        gitutil.current_branch(repo)
+    # G48: "HEAD" and a SHA are not branch names; ask git for the branch
+    branch = ctx.head if ctx.head and ctx.head != "HEAD" and not re.fullmatch(r"[0-9a-f]{7,40}", ctx.head) \
+        else gitutil.current_branch(repo)
     for p in check_branch_name(branch, "dev", ctx.pbi, ctx.task):
         out.append(Finding(v, p))
     return out
