@@ -139,7 +139,6 @@ def stamp(cfg: dict, role: str, pbi, work_dir: Path, specs_repo: Path, specs_ref
                     continue
                 where = f", PR #{pr}" if pr else ""
                 value = f"{c['option']} (reviewer {c['author']}{where})"
-                body = mark_choice(body, c["qid"], value)   # G45: the text says it too
                 if any(fm.normalize_qid(str(k)) == c["qid"] for k in decisions):  # keep its place (G39)
                     decisions = {(c["qid"] if fm.normalize_qid(str(k)) == c["qid"] else k):
                                  (value if fm.normalize_qid(str(k)) == c["qid"] else v)
@@ -149,6 +148,10 @@ def stamp(cfg: dict, role: str, pbi, work_dir: Path, specs_repo: Path, specs_ref
             for q in md.questions(body):
                 if fm.decision_value(decisions, q.qid) is None and q.default:
                     decisions[fm.normalize_qid(q.qid)] = f"{q.default} (default)"
+            for q in md.questions(body):   # G45, G46: every stamp, also for choices of earlier runs
+                value = fm.decision_value(decisions, q.qid)
+                if value and not value.endswith("(default)"):
+                    body = mark_choice(body, fm.normalize_qid(q.qid), value)
             new = {
                 "artifact": out.template,
                 "pbi": int(pbi) if str(pbi).isdigit() else pbi,

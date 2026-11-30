@@ -437,3 +437,18 @@ def test_stamp_writes_the_reviewer_choice_into_the_question_text(tmp_path, cfg):
     assert q["Q2"].default == "A" and q["Q1"].default == "A"
     assert "Default used: A\nReviewer action: B (reviewer ann, PR #9)\n" in body
     assert fm.parse(p.read_text())["decisions"]["Q2"] == "B (reviewer ann, PR #9)"
+
+
+def test_stamp_shows_a_choice_of_an_earlier_run(tmp_path, cfg):
+    """G46: Q1: B was answered in an earlier run, so a later run had no `chosen` for it, and Q1 kept
+    `Reviewer action: choose A or B` (ai-sdlc-spec#21, commit 33cb485)."""
+    q2 = ("\n### Q2. Who can unlock?\nWhy it matters: support load.\n\n| Option | Result | Cost |\n|---|---|---|\n"
+          "| A. Support | Safe | Calls |\n| B. The user by email | Fast | Risk |\n\nDefault used: A\n"
+          "Reviewer action: choose A or B\n")
+    p = tmp_path / "specs" / PBI / "product.md"
+    p.parent.mkdir(parents=True)
+    p.write_text(fm.dump({"decisions": {"Q2": "B (reviewer ann, PR #9)"}},
+                         (FIXTURES / "product.md").read_text() + q2))
+    ops.stamp(cfg, "po", PBI, tmp_path, tmp_path, "HEAD", pr=9, chosen=[])
+    _, body = fm.split(p.read_text())
+    assert "Default used: A\nReviewer action: B (reviewer ann, PR #9)\n" in body
