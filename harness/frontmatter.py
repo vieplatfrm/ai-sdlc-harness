@@ -39,12 +39,23 @@ def body(text: str) -> str:
     return split(text)[1]
 
 
+class _Dumper(yaml.SafeDumper):
+    """YAML in the form that Prettier writes, so a code repo's format check passes on a stamped
+    file (G47): list items indented under their key, and double quotes, not single quotes."""
+
+    def increase_indent(self, flow=False, indentless=False):
+        return super().increase_indent(flow, False)
+
+    def choose_scalar_style(self):
+        style = super().choose_scalar_style()
+        return '"' if style == "'" else style
+
+
 def dump(data: dict, body_text: str) -> str:
-    """Block-style YAML front matter + body."""
-    raw = yaml.safe_dump(data, sort_keys=False, default_flow_style=False, allow_unicode=True)
-    if not body_text.startswith("\n"):
-        body_text = "\n" + body_text
-    return f"{FENCE}\n{raw}{FENCE}{body_text}"
+    """Block-style YAML front matter + one blank line + body (the Prettier form, G47)."""
+    raw = yaml.dump(data, Dumper=_Dumper, sort_keys=False, default_flow_style=False, allow_unicode=True)
+    body_text = body_text.lstrip("\n")
+    return f"{FENCE}\n{raw}{FENCE}\n" + (f"\n{body_text}" if body_text else "")
 
 
 def update(text: str, **changes) -> str:

@@ -226,7 +226,21 @@ def test_commits_validator_on_repo(tmp_path, cfg):
     git(repo, "commit", "-q", "-m", "feat(auth): add lock\n\nRefs: REQ-01, T-01")
     ctx = v.Context(cfg=cfg, code_repo=repo, base="develop", pbi="123", task="T-01")
     assert errors(v.run(["commits"], ctx)) == []
+    # G48: the Stop hook passes head="HEAD"; the branch is the checked-out one, not "HEAD"
+    at_head = v.Context(cfg=cfg, code_repo=repo, base="develop", head="HEAD", pbi="123", task="T-01")
+    assert errors(v.run(["commits"], at_head)) == []
     (repo / "c.txt").write_text("c\n")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "wip")
     assert any("Conventional Commit" in f for f in errors(v.run(["commits"], ctx)))
+
+
+def test_front_matter_is_written_in_the_prettier_form():
+    """G47: the stamp wrote `- Summary` at column 0, single quotes and no blank line after `---`;
+    the code repo's `prettier --check .` then failed on every try (dev run 20261130T180732Z)."""
+    from harness import frontmatter as fm
+    text = fm.dump({"decisions": {"Q1": "B (reviewer ann, PR #21)"}, "no_na": ["Summary"]}, "# Notes\n")
+    assert text == ('---\ndecisions:\n  Q1: "B (reviewer ann, PR #21)"\nno_na:\n  - Summary\n---\n\n'
+                    "# Notes\n")
+    assert fm.dump(*fm.split(text)) == text   # a restamp does not change it
+    assert fm.parse(text)["decisions"]["Q1"] == "B (reviewer ann, PR #21)"
