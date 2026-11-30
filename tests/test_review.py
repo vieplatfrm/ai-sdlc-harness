@@ -417,3 +417,22 @@ def test_reply_quotes_the_reviewers_own_words():
     assert body.startswith("> ann: Who decides the cache?\n")
     only_quote = {**item, "conversation": [{"author": "ann", "body": "> earlier text"}]}
     assert review.reply_body("BA", {"action": "answered", "body": "x"}, only_quote, "r").startswith("> ann: > earlier text")
+
+
+def test_stamp_writes_the_reviewer_choice_into_the_question_text(tmp_path, cfg):
+    """G45: decisions said `Q1: B (reviewer …)`, but Q1 in plan.md still said `Default used: A` and
+    `Reviewer action: choose A or B` (ai-sdlc-spec#21)."""
+    from harness import markdown as md
+    q2 = ("\n### Q2. Who can unlock?\nWhy it matters: support load.\n\n| Option | Result | Cost |\n|---|---|---|\n"
+          "| A. Support | Safe | Calls |\n| B. The user by email | Fast | Risk |\n\nDefault used: A\n"
+          "Reviewer action: choose A or B\n")
+    p = tmp_path / "specs" / PBI / "product.md"
+    p.parent.mkdir(parents=True)
+    p.write_text(fm.dump({}, (FIXTURES / "product.md").read_text() + q2))
+    ops.stamp(cfg, "po", PBI, tmp_path, tmp_path, "HEAD", pr=9,
+              chosen=[{"qid": "Q2", "option": "B", "author": "ann", "path": None}])
+    _, body = fm.split(p.read_text())
+    q = {x.qid: x for x in md.questions(body)}
+    assert q["Q2"].default == "B" and q["Q1"].default == "A"
+    assert "Default used: B (reviewer ann, PR #9)\nReviewer action: none. The reviewer chose B." in body
+    assert body.count("Default used: A") == 1   # Q1 is not touched
