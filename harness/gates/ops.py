@@ -89,7 +89,7 @@ _ACTION_LINE = re.compile(r"^\s*[*_]*Reviewer action:?[*_]*:?")
 
 
 def mark_choice(body: str, qid: str, value: str) -> str:
-    """G45: a reviewer's choice also goes into the question's `Reviewer action:` line, so the text
+    """G45: the question's `Reviewer action:` line gets the same value as `decisions`, so the text
     and `decisions` say the same. `Default used:` stays: it records the agent's default, which the
     reviewer's choice overrides but does not change."""
     lines, inside = body.split("\n"), False
@@ -101,7 +101,7 @@ def mark_choice(body: str, qid: str, value: str) -> str:
         if md.HEADING_RE.match(line):
             inside = False
         elif inside and _ACTION_LINE.match(line):
-            lines[i] = f"Reviewer action: none. Chosen: {value}."
+            lines[i] = f"Reviewer action: {value}"   # the same value as in decisions
     return "\n".join(lines)
 
 
