@@ -38,6 +38,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -546,7 +547,10 @@ def summary(ctx: RunContext) -> None:
     fin = ctx.stages.get("finish") or {}
     if fin.get("outcome") in ("pr_opened", "replied", "nothing_to_answer"):
         say(f"next     review and merge the PR, then run: harness next --pbi {ctx.pbi}")
-        respond = f"harness respond --pr {ctx.pr_number or '<n>'}{' --code' if ctx.role == 'dev' else ''}"
+        # G44: a first run has no pr_number yet; the PR it just opened has one
+        m = re.search(r"/pull/(\d+)", fin.get("pr_url") or "")
+        pr = ctx.pr_number or (m.group(1) if m else "<n>")
+        respond = f"harness respond --pr {pr}{' --code' if ctx.role == 'dev' else ''}"
         if (ctx.cfg().get("runner") or {}).get("agent_runs", hc.AGENT_RUNS_OPTIONS[0]) == "local":
             say(f"         after a new review comment, run: {respond}")   # G36: CI starts no agent
         else:
