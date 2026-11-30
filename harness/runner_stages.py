@@ -296,14 +296,14 @@ def review_stopped(step: Step, rv: dict, cost) -> dict:
 
 
 def record_handoffs(step: Step, rv: dict | None, answers) -> dict[str, str]:
-    """G41: add the agent's `handoff` replies to handoffs.md, and write its answers to the open
+    """G41: add the agent's handoffs (action `handoff`, or `to`/`request` on any reply, G42) to handoffs.md, and write its answers to the open
     handoffs. Returns {review item id: handoff id}."""
     out: dict[str, str] = {}
     if step.role == "dev":
         return out
     items = {i["id"]: i for i in (rv or {}).get("items") or []}
     for r in (review.read_replies(step.work_dir) or []) if rv else []:
-        if r.get("action") != "handoff":
+        if not review.hands_off(r):
             continue
         item = items.get(r["id"]) or {}
         who = ((item.get("conversation") or [{}])[-1]).get("author") or "reviewer"
