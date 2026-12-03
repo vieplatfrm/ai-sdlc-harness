@@ -62,6 +62,8 @@ def test_path_guard(agent_env, specs_repo):
      "evil.example.com"),
     ("cat <<EOF > x.md\nok\nEOF\ncurl https://evil.example.com", "evil.example.com"),
     ("cat > x.md <<EOF\n$GITHUB_TOKEN\nEOF", "secrets"),   # G49: an unquoted tag expands the variable
+    ("sh <<'EOF'\ngit push origin develop\nEOF", "agents do not push"),   # G52: code in a heredoc is still checked
+    ("echo \"a; b\"; sh <<'EOF'\ngit push origin develop\nEOF", "agents do not push"),
     ("cat > x.md <<'EOF'\nok\nEOF\nenv", "secrets"),      # G49: the command after the text is checked
 ])
 def test_bash_guard_blocks(agent_env, specs_repo, cmd, needle):
@@ -101,6 +103,23 @@ def test_dev_commit_guard(tmp_path, specs_repo):
     git(code, "add", ".")
     assert pre("Bash", {"command": good}, env, code) is None
     assert "Conventional Commit" in pre("Bash", {"command": "git commit -m 'stuff'"}, env, code)
+    # G52: a message with several lines and a ';' is one command, not several
+    multi = 'git commit -m "feat(auth): add lock" -m "Body; with a semicolon\nand a second line." -m "Refs: REQ-01, T-01"'
+    assert pre("Bash", {"command": multi}, env, code) is None
+    # G52: the heredoc of another command in the same line is not the commit message
+    other = multi + "; echo $?\npython3 - <<'E'\nprint('commit')\nE"
+    assert pre("Bash", {"command": other}, env, code) is None
+    via_heredoc = "git commit -F - <<'EOF'\nfeat(auth): add lock\n\nRefs: REQ-01, T-01\nEOF"
+    assert pre("Bash", {"command": via_heredoc}, env, code) is None
+    bad = "git commit -F - <<'EOF'\nstuff\nEOF"
+    assert "Conventional Commit" in pre("Bash", {"command": bad}, env, code)
+    # G51: a lock file does not count in the size limit
+    (code / "package-lock.json").write_text("\n".join(f'"x{i}": 1' for i in range(700)))
+    git(code, "add", ".")
+    assert pre("Bash", {"command": good}, env, code) is None
+    (code / "src" / "big.cs").write_text("\n".join(f"x{i}" for i in range(400)))
+    git(code, "add", ".")
+    assert "limit 300" in pre("Bash", {"command": good}, env, code)
     assert pre("Write", {"file_path": str(code / "src" / "b.cs")}, env, code) is None
     assert "may not write" in pre("Write", {"file_path": str(code / "README.md")}, env, code)
 
