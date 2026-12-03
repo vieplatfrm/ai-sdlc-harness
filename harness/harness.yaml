@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.4.7
+harness_version: 1.5.0
 template_version: 1.1.0
 
 pbi:
@@ -265,6 +265,7 @@ budgets:                             # P5. Over budget: see D24
 
 instructions:
   language: ste100
+  extra_write_paths: []              # code repo files that dev may write besides src/** and tests/** (for example package.json, package-lock.json). The code repo sets this (G50)
   pr_description: bluf-intent        # bluf-intent | google-cl | sbar
   product:
     stories: user-story
