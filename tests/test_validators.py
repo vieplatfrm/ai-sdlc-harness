@@ -251,3 +251,12 @@ def test_front_matter_is_written_in_the_prettier_form():
                     "# Notes\n")
     assert fm.dump(*fm.split(text)) == text   # a restamp does not change it
     assert fm.parse(text)["decisions"]["Q1"] == "B (reviewer ann, PR #21)"
+
+
+def test_commit_size_does_not_count_lock_files(cfg):
+    """G51: adding c8 changed 601 lines, almost all in package-lock.json (ai-sdlc-code1#17)."""
+    from harness.validators.code import numstat_size
+    numstat = "20\t1\tsrc/a.js\n580\t0\tpackage-lock.json\n1\t0\tpackage.json\n"
+    assert numstat_size(numstat, cfg) == (22, 2)
+    assert numstat_size(numstat, None) == (602, 3)
+    assert numstat_size("3\t0\tvendor/yarn.lock\n", cfg) == (0, 0)

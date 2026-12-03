@@ -1,6 +1,7 @@
 """Code and PR validators: commits, lint, tests, pr (PR description)."""
 from __future__ import annotations
 
+import fnmatch
 import re
 import shlex
 import subprocess
@@ -60,16 +61,27 @@ def check_branch_name(branch: str, role: str | None = None, pbi=None, task=None)
     return []
 
 
-def commit_size(repo, sha: str) -> tuple[int, int]:
-    """(changed lines, changed files) of one commit."""
-    out = gitutil.git(repo, "show", "--numstat", "--format=", sha)
+def ignored_in_size(path: str, cfg: dict | None) -> bool:
+    """G51: a generated file (a lock file) does not count in the commit size limit."""
+    ignore = ((cfg or {}).get("instructions", {}).get("commits") or {}).get("ignore") or []
+    name = path.rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(path, pat) for pat in ignore)
+
+
+def numstat_size(numstat: str, cfg: dict | None = None) -> tuple[int, int]:
+    """(changed lines, changed files) from `git ... --numstat` output, without the ignored files."""
     lines = files = 0
-    for row in out.splitlines():
+    for row in numstat.splitlines():
         parts = row.split("\t")
-        if len(parts) == 3:
+        if len(parts) == 3 and not ignored_in_size(parts[2], cfg):
             files += 1
             lines += sum(int(x) for x in parts[:2] if x.isdigit())
     return lines, files
+
+
+def commit_size(repo, sha: str, cfg: dict | None = None) -> tuple[int, int]:
+    """(changed lines, changed files) of one commit."""
+    return numstat_size(gitutil.git(repo, "show", "--numstat", "--format=", sha), cfg)
 
 
 @validator("commits")
@@ -89,7 +101,7 @@ def check_commits(ctx: Context) -> list[Finding]:
         msg = gitutil.git(repo, "show", "-s", "--format=%B", sha)
         for p in check_commit_message(msg, ctx.cfg):
             out.append(Finding(v, f"{sha[:8]}: {p}"))
-        n_lines, n_files = commit_size(repo, sha)
+        n_lines, n_files = commit_size(repo, sha, ctx.cfg)
         if n_lines > max_lines:
             out.append(Finding(v, f"{sha[:8]}: {n_lines} lines changed, limit {max_lines}"))
         if n_files > max_files:

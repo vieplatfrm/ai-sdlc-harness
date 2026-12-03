@@ -28,7 +28,7 @@ from harness import config as hc  # noqa: E402
 from harness import gitutil  # noqa: E402
 from harness.gates.ops import AGENT_FILES  # noqa: E402
 from harness.hooks import common  # noqa: E402
-from harness.validators.code import check_branch_name, check_commit_message  # noqa: E402
+from harness.validators.code import check_branch_name, check_commit_message, numstat_size  # noqa: E402
 
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 READ_TOOLS = {"Read", "Glob", "Grep", "LS"}
@@ -119,9 +119,53 @@ def allowed_list(cfg: dict, run: common.Run) -> list[str]:
 
 # ---------------------------------------------------------------- bash guard
 
+HEREDOC_RE = re.compile(
+    r"(?P<head><<-?[ \t]*(?P<q>['\"]?)(?P<tag>\w+)(?P=q)[^\n]*\n)(?P<body>.*?)^[ \t]*(?P=tag)[ \t]*$", re.M | re.S)
+
+
+def _split_unquoted(cmd: str) -> list[str]:
+    """Split a shell line at && || ; | and newlines that are not inside quotes (G52): a commit message
+    with several lines or a ';' in `-m "..."` stays in one piece."""
+    parts, cur, quote, i = [], [], "", 0
+    while i < len(cmd):
+        ch = cmd[i]
+        if quote:
+            cur.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < len(cmd):
+                cur.append(cmd[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch == "\\" and i + 1 < len(cmd):
+            cur += [ch, cmd[i + 1]]
+            i += 1
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif cmd.startswith(("&&", "||"), i):
+            parts.append("".join(cur))
+            cur, i = [], i + 1
+        elif ch in ";|\n":
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    parts.append("".join(cur))
+    return parts
+
+
 def _segments(cmd: str) -> list[list[str]]:
-    """Split a shell line into simple commands (best effort)."""
-    parts = re.split(r"\|\||&&|;|\||\n", cmd)
+    """Split a shell line into simple commands (best effort). A heredoc body is not shell syntax:
+    the line is split without it. The body of a heredoc that feeds code (python3 -, sh) is also split
+    by lines, as before, so a command inside it is still checked."""
+    code_bodies = []
+    for m in HEREDOC_RE.finditer(cmd):
+        line = cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()]
+        if not re.search(r"\b(cat|tee)\b", line):   # cat and tee only write text; the rest can run it
+            code_bodies.append(m.group("body"))
+    shell = HEREDOC_RE.sub(lambda m: m.group("head") + m.group("tag"), cmd)
+    parts = _split_unquoted(shell) + [ln for body in code_bodies for ln in re.split(r"\|\||&&|;|\||\n", body)]
     out = []
     for part in parts:
         try:
@@ -138,8 +182,10 @@ def _segments(cmd: str) -> list[list[str]]:
 
 
 def commit_message(cmd: str, toks: list[str], cwd: Path) -> str | None:
-    heredoc = re.search(r"<<-?\s*'?\"?(\w+)'?\"?\s*\n(.*?)\n\s*\1", cmd, re.S)
-    if heredoc and "commit" in cmd:
+    # G52: a heredoc is the message only when it sits on the `git commit` line (`-F - <<EOF`,
+    # `-m "$(cat <<EOF`). A heredoc of another command in the same line is not the message.
+    heredoc = re.search(r"\bgit\b[^\n]*?\bcommit\b[^\n]*?<<-?[ \t]*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n[ \t]*\1\b", cmd, re.S)
+    if heredoc:
         return heredoc.group(2)
     msgs, i = [], 0
     while i < len(toks):
@@ -163,16 +209,9 @@ def commit_message(cmd: str, toks: list[str], cwd: Path) -> str | None:
     return "\n\n".join(msgs) if msgs else None
 
 
-def staged_size(cwd: Path, all_flag: bool) -> tuple[int, int]:
+def staged_size(cwd: Path, all_flag: bool, cfg: dict | None = None) -> tuple[int, int]:
     args = ["diff", "--numstat"] + ([] if all_flag else ["--cached"])
-    out = gitutil.git(cwd, *args, check=False)
-    lines = files = 0
-    for row in out.splitlines():
-        parts = row.split("\t")
-        if len(parts) == 3:
-            files += 1
-            lines += sum(int(x) for x in parts[:2] if x.isdigit())
-    return lines, files
+    return numstat_size(gitutil.git(cwd, *args, check=False), cfg)   # lock files do not count (G51)
 
 
 def check_git(toks: list[str], cmd: str, run: common.Run, cfg: dict) -> str | None:
@@ -208,7 +247,7 @@ def check_git(toks: list[str], cmd: str, run: common.Run, cfg: dict) -> str | No
         else:
             problems += check_commit_message(msg, cfg)
         c = (cfg.get("instructions") or {}).get("commits") or {}
-        lines, files = staged_size(cwd, "-a" in toks or "--all" in toks)
+        lines, files = staged_size(cwd, "-a" in toks or "--all" in toks, cfg)
         if lines > int(c.get("max_lines", 300)):
             problems.append(f"commit has {lines} changed lines, limit {c.get('max_lines', 300)}. Split it")
         if files > int(c.get("max_files", 10)):
