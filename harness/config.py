@@ -157,13 +157,22 @@ def role_cfg(cfg: dict, role: str) -> dict:
         raise ConfigError(f"unknown role '{role}'. Known: {', '.join(roles(cfg))}") from exc
 
 
+def extra_write_paths(cfg: dict) -> list[str]:
+    """`instructions.extra_write_paths` (G50): files outside src/ and tests/ that the code repo lets the
+    dev role write, such as package.json. The code repo owns `instructions` (G34), so it decides."""
+    return [str(x) for x in ((cfg.get("instructions") or {}).get("extra_write_paths") or [])]
+
+
 def role_outputs(cfg: dict, role: str) -> list[Output]:
     outs = []
     for item in role_cfg(cfg, role).get("outputs") or []:
+        paths = list(item.get("paths") or [])
+        if paths and item.get("repo", "specs") == "code":
+            paths += [x for x in extra_write_paths(cfg) if x not in paths]
         outs.append(Output(
             role=role,
             path=item.get("path"),
-            paths=list(item.get("paths") or []),
+            paths=paths,
             repo=item.get("repo", "specs"),
             template=item.get("template"),
             validators=list(item.get("validators") or []),
@@ -304,6 +313,11 @@ def check_config(cfg: dict) -> list[str]:
     workspace = (cfg.get("instructions") or {}).get("workspace", WORKSPACE_OPTIONS[0])
     if workspace not in WORKSPACE_OPTIONS:
         errors.append(f"instructions.workspace: '{workspace}' is not one of: {', '.join(WORKSPACE_OPTIONS)}")
+    extra = (cfg.get("instructions") or {}).get("extra_write_paths", [])
+    if not isinstance(extra, list) or not all(isinstance(x, str) and x and not x.startswith("/") and ".." not in x
+                                              for x in extra):
+        errors.append("instructions.extra_write_paths: must be a list of paths inside the code repo "
+                      "(no leading '/', no '..')")
     agent_runs = (cfg.get("runner") or {}).get("agent_runs", AGENT_RUNS_OPTIONS[0])
     if agent_runs not in AGENT_RUNS_OPTIONS:
         errors.append(f"runner.agent_runs: '{agent_runs}' is not one of: {', '.join(AGENT_RUNS_OPTIONS)}")

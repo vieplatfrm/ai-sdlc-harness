@@ -192,7 +192,7 @@ If the issue repo is not the specs repo, send `repository_dispatch` type `harnes
 
 | Rule | Where it is enforced |
 |---|---|
-| Write only `roles.<role>.outputs` + `.harness/pr-description.md` | PreToolUse path guard; `gate.py scope` in CI |
+| Write only `roles.<role>.outputs` + `.harness/pr-description.md`. The dev role may also write the files in `instructions.extra_write_paths` (set by the code repo, for example `package.json`; G50) | PreToolUse path guard; `gate.py scope` in CI |
 | No merge, no push, no `gh`, no secrets, no audit folder, network allow-list | PreToolUse; no token in the agent step; `persist-credentials: false` |
 | Conventional commits ≤ 300 lines / 10 files on `feature/<pbi>-<task>` | PreToolUse commit + branch guard; `commits` validator |
 | Artifacts pass their validators, 3 tries, then `needs-human` | Stop hook; `finish` step; `validate.yml` |

@@ -1,5 +1,4 @@
 import copy
-import os
 
 from harness import config as hc
 
@@ -101,3 +100,17 @@ def test_code_repo_overrides_only_its_own_keys(tmp_path):
     assert cfg["instructions"]["coding"] == ["javascript"]
     assert cfg["repos"]["specs"] == base["repos"]["specs"]      # not a code-owned key
     assert hc.load_config(specs, env=env, code_dir=specs) == base
+
+
+def test_the_code_repo_can_let_dev_write_more_files(cfg):
+    """G50: the plan asks T-01 to add c8 to package.json, but dev could write only src/** and tests/**."""
+    assert not hc.allowed_write(cfg, "dev", "package.json", "123", "T-01")
+    cfg = copy.deepcopy(cfg)
+    cfg["instructions"]["extra_write_paths"] = ["package.json", "package-lock.json"]
+    assert hc.allowed_write(cfg, "dev", "package.json", "123", "T-01")
+    assert hc.allowed_write(cfg, "dev", "src/app.js", "123", "T-01")
+    assert not hc.allowed_write(cfg, "dev", "README.md", "123", "T-01")
+    assert not hc.allowed_write(cfg, "sa", "package.json", "123")   # other roles: no change
+    assert hc.check_config(cfg) == []
+    cfg["instructions"]["extra_write_paths"] = ["../x", "/etc/passwd"]
+    assert any("extra_write_paths" in e for e in hc.check_config(cfg))
