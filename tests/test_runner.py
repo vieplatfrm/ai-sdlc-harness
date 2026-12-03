@@ -1,6 +1,7 @@
 """The runner: gate → prepare → agent → finish, with a fake `claude` and a fake PBI adapter."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import stat
@@ -338,6 +339,20 @@ def test_status_and_next(env, merge_role, capsys):
     out = capsys.readouterr().out
     assert f"specs/{PBI}/product.md" in out and "done" in out
     assert f"harness run --role ba --pbi {PBI}" in out
+
+
+def test_status_does_not_offer_a_task_when_github_fails(env, monkeypatch, capsys):
+    """G53: if the PR lookup fails, a merged task must not show as READY (it was run twice)."""
+    class Down:
+        def get(self, *a, **k):
+            raise RuntimeError("502")
+    monkeypatch.setattr(runner, "_github", lambda offline: Down())
+    args = argparse.Namespace(pbi=PBI, repo=str(env["repo"]), offline=False, code_dir=None)
+    monkeypatch.setattr(runner, "_pr_state", lambda gh, repo, branch: runner.UNKNOWN_PR)
+    rows = runner.pbi_status(args)
+    po = next(r for r in rows if r["role"] == "po")
+    assert po["gate"].startswith("PR state not read") and not runner._actionable(po)
+    assert runner._pr_state(Down(), "o/r", "b") == runner.UNKNOWN_PR
 
 
 def test_ci_jobs_share_the_context(env, tmp_path, monkeypatch, capsys):
