@@ -561,6 +561,9 @@ def summary(ctx: RunContext) -> None:
 
 # ---------------------------------------------------------------- status / next
 
+UNKNOWN_PR = "unknown"  # GitHub was asked and did not answer. "?" means it was not asked (offline)
+
+
 def _pr_state(gh, repo: str | None, branch: str) -> str:
     if gh is None or not repo:
         return "?"
@@ -568,7 +571,7 @@ def _pr_state(gh, repo: str | None, branch: str) -> str:
     try:
         prs = gh.get(f"/repos/{repo}/pulls", state="all", head=f"{owner}:{branch}") or []
     except Exception:  # status is a view: never fail on it
-        return "?"
+        return UNKNOWN_PR
     if not prs:
         return "-"
     pr = prs[0]
@@ -622,6 +625,8 @@ def pbi_status(args) -> list[dict]:
             pr = _pr_state(gh, repos.get("code") if role == "dev" else repos.get("specs"), branch)
             if artifact != "-" and status != "stale":
                 gate = "done"
+            elif pr == UNKNOWN_PR and artifact == "-":  # G53: a merged task must not look ready
+                gate = "PR state not read (GitHub error): run again"
             elif pr.endswith(("open", "merged")) and artifact == "-":
                 gate = "in review" if pr.endswith("open") else "done"
                 if pr.endswith("open"):
