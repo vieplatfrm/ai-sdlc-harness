@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.5.2
+harness_version: 1.6.0
 template_version: 1.1.0
 
 pbi:
@@ -50,6 +50,10 @@ runner:
 review:                              # PR discussion: the role agent answers the reviewers of its PR
   discussion: true                   # false: only "changes requested" starts a review run
   max_agent_rounds: 5                # replies by the agent per PR; then needs-human
+  human_merge: every-step            # every-step: a person merges every PR
+                                     # no-open-questions: the harness turns on GitHub auto-merge for a PR
+                                     # with no open question; GitHub merges it when the required checks pass
+  merge_method: squash               # squash | merge | rebase (for auto-merge)
 
 models:
   default: standard
@@ -57,9 +61,6 @@ models:
   map:
     standard: claude-sonnet-5-5
     strong: claude-opus-5-5
-
-review:
-  human_merge: every-step
 
 network:
   allow:                             # hosts the agent may reach (P4)

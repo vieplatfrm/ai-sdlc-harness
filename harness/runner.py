@@ -524,6 +524,9 @@ def stage_finish(ctx: RunContext, open_pr: bool = True) -> dict:
         say(f"finish: replies posted on {result['pr_url'] or 'PR #' + str(ctx.pr_number)}")
     else:
         say(f"finish: PR {result['pr_url']}")
+    if result.get("auto_merge"):
+        m = result["auto_merge"]
+        say(f"         auto-merge {m['state']}: {m['detail']}")
     if result["outcome"] in ("pr_opened", "replied", "nothing_to_answer") and ctx.work_dir:
         remove_worktrees(ctx)  # the branch is pushed, and stays in the clone
         ctx.mark("finish", **{k: v for k, v in result.items() if k != "cost"}, worktree="removed")

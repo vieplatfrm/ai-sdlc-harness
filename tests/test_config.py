@@ -114,3 +114,18 @@ def test_the_code_repo_can_let_dev_write_more_files(cfg):
     assert hc.check_config(cfg) == []
     cfg["instructions"]["extra_write_paths"] = ["../x", "/etc/passwd"]
     assert any("extra_write_paths" in e for e in hc.check_config(cfg))
+
+
+def test_config_rejects_unknown_human_merge_and_method(cfg):
+    bad = copy.deepcopy(cfg)
+    bad["review"] = {"human_merge": "always", "merge_method": "fast"}
+    errors = hc.check_config(bad)
+    assert any("review.human_merge" in e for e in errors) and any("review.merge_method" in e for e in errors)
+
+
+def test_review_block_is_defined_once(cfg):
+    """The shipped harness.yaml had two `review:` keys. YAML kept the last one and dropped the first."""
+    import re
+    text = (hc.HARNESS_DIR / "harness.yaml").read_text()
+    assert len(re.findall(r"^review:", text, re.M)) == 1
+    assert {"discussion", "max_agent_rounds", "human_merge", "merge_method"} <= set(cfg["review"])

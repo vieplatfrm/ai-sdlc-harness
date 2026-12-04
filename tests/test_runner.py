@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from harness import config as hc
 from harness import runner
 from harness import runner_stages as rs
 from harness.audit import log as alog
@@ -62,6 +63,10 @@ class FakeAdapter:
 
     def link(self, item_id, url, kind="pr"):
         self.calls.append(("link", url))
+
+    def set_auto_merge(self, repo, pr, on, method="squash"):
+        self.calls.append(("set_auto_merge", repo, str(pr), on, method))
+        return "enabled" if on else "disabled"
 
     def names(self) -> list[str]:
         return [c[0] for c in self.calls]
@@ -353,6 +358,69 @@ def test_status_does_not_offer_a_task_when_github_fails(env, monkeypatch, capsys
     po = next(r for r in rows if r["role"] == "po")
     assert po["gate"].startswith("PR state not read") and not runner._actionable(po)
     assert runner._pr_state(Down(), "o/r", "b") == runner.UNKNOWN_PR
+
+
+# ---------------------------------------------------------------- review.human_merge
+
+def set_human_merge(repo: Path, mode: str, extra: str = "") -> None:
+    (repo / "harness-overrides.yaml").write_text(f"review:\n  human_merge: {mode}\n{extra}")
+    git(repo, "add", "harness-overrides.yaml")
+    git(repo, "commit", "-q", "-m", "chore: human_merge")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "fetch", "-q", "origin")
+
+
+def run_po(env) -> runner.RunContext:
+    assert runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    return only_run(env["audit"])
+
+
+def test_auto_merge_is_off_by_default(env):
+    run_po(env)
+    assert "set_auto_merge" not in env["adapter"].names()
+
+
+def test_auto_merge_waits_for_a_person_when_a_question_is_open(env):
+    set_human_merge(env["repo"], "no-open-questions")
+    ctx = run_po(env)
+    assert "set_auto_merge" not in env["adapter"].names()      # the PO fixture has Q1 with a default
+    merge = ctx.stages["finish"]["auto_merge"]
+    assert merge["state"] == "skipped" and "Q1" in merge["detail"]
+
+
+def test_auto_merge_turns_on_without_open_questions(env, monkeypatch):
+    set_human_merge(env["repo"], "no-open-questions", "  merge_method: rebase\n")
+    monkeypatch.setattr(rs, "open_questions", lambda step, wd: [])
+    ctx = run_po(env)
+    assert any(c[0] == "set_auto_merge" and c[2:] == ("9", True, "rebase") for c in env["adapter"].calls)
+    assert ctx.stages["finish"]["auto_merge"]["state"] == "enabled"
+
+
+def test_auto_merge_failure_does_not_fail_the_run(env, monkeypatch):
+    set_human_merge(env["repo"], "no-open-questions")
+    monkeypatch.setattr(rs, "open_questions", lambda step, wd: [])
+
+    def boom(*a, **k):
+        raise RuntimeError("auto-merge is not allowed for this repository")
+    env["adapter"].set_auto_merge = boom
+    ctx = run_po(env)
+    assert ctx.stages["finish"]["outcome"] == "pr_opened"
+    assert ctx.stages["finish"]["auto_merge"]["state"] == "failed"
+
+
+def test_open_questions_counts_only_unanswered_ones(env, tmp_path):
+    cfg = hc.load_config(env["repo"])
+    step = rs.Step(cfg=cfg, role="po", pbi=PBI, task=None, pr_number=None, specs_dir=env["repo"],
+                   code_dir=None, audit_dir=None)
+    src = (FIXTURES / "product.md").read_text()
+    out = tmp_path / "wd" / "specs" / PBI
+    out.mkdir(parents=True)
+    target = f"specs/{PBI}/product.md"
+    for decisions in ("", 'decisions:\n  Q1: "A (default)"\n'):      # none, or only the agent's default
+        (out / "product.md").write_text(f"---\n{decisions}---\n{src}" if decisions else src)
+        assert rs.open_questions(step, tmp_path / "wd") == [f"{target} Q1"]
+    (out / "product.md").write_text(f'---\ndecisions:\n  Q1: "B (reviewer ann, PR #4)"\n---\n{src}')
+    assert rs.open_questions(step, tmp_path / "wd") == []
 
 
 def test_ci_jobs_share_the_context(env, tmp_path, monkeypatch, capsys):

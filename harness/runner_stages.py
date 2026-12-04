@@ -334,6 +334,56 @@ def post_replies(step: Step, a, rv: dict, sha: str, handoff_ids: dict | None = N
         step.audit("review_reply", step="finish", result=r["action"], item=r["id"], url=url)
 
 
+def open_questions(step: Step, wd: Path) -> list[str]:
+    """Questions in the role's output files that no reviewer has answered (no decision, or only the
+    agent's default). A PR with one of these needs a person to read it and choose."""
+    from harness import frontmatter as fm
+    from harness import markdown as md
+    found: list[str] = []
+    for out in hc.role_outputs(step.cfg, step.role):
+        for pat in out.patterns():
+            for f in sorted(glob.glob(str(wd / hc.expand(pat, step.pbi, step.task)))):
+                if not f.endswith(".md") or not os.path.isfile(f):
+                    continue
+                try:
+                    data, body = fm.split(Path(f).read_text(encoding="utf-8"))
+                except (fm.FrontMatterError, OSError):
+                    found.append(f"{os.path.relpath(f, wd)}: unreadable")
+                    continue
+                decisions = (data or {}).get("decisions") or {}
+                for q in md.questions(body):
+                    value = fm.decision_value(decisions, q.qid)
+                    if value is None or value.endswith("(default)"):
+                        found.append(f"{os.path.relpath(f, wd)} {q.qid}")
+    return found
+
+
+def auto_merge(step: Step, a, url: str, wd: Path) -> dict | None:
+    """review.human_merge: no-open-questions. Turn GitHub auto-merge on for a PR with no open
+    question, and off again when one appears. GitHub merges when the required checks pass.
+    A failure here never fails the run: a person can still merge. None: the policy is off."""
+    rv = step.cfg.get("review") or {}
+    if rv.get("human_merge", "every-step") != "no-open-questions":
+        return None
+    repo = pr_repo(step)
+    pr = step.pr_number or (url.rstrip("/").rsplit("/", 1)[-1] if url else "")
+    if not str(pr).isdigit():
+        return {"state": "failed", "detail": f"no PR number in '{url}'"}
+    open_q = open_questions(step, wd)
+    try:
+        if open_q:
+            if step.pr_number:  # a review run: an earlier run may have turned it on
+                a.set_auto_merge(repo, pr, False)
+            result = {"state": "skipped", "detail": "open questions: " + ", ".join(open_q[:10])}
+        else:
+            a.set_auto_merge(repo, pr, True, rv.get("merge_method", "squash"))
+            result = {"state": "enabled", "detail": f"auto-merge ({rv.get('merge_method', 'squash')})"}
+    except Exception as exc:  # no permission, auto-merge off in the repo, ...
+        result = {"state": "failed", "detail": alog.redact(str(exc))[:300]}
+    step.audit("auto_merge", step="finish", pr=pr, **result)
+    return result
+
+
 def finish(step: Step, open_pr: bool = True) -> dict:
     """Stamp, final exit gate, commit, scope check, then push + PR + status.
     Returns {"outcome": "pr_opened" | "replied" | "nothing_to_answer" | "committed" | "needs_human", ...}.
@@ -418,8 +468,10 @@ def finish(step: Step, open_pr: bool = True) -> dict:
     if not step.pr_number:
         a.link(step.pbi, url, kind=f"{step.role} PR")
     _set_status(step.cfg, step.pbi, "in_review", step.label())
+    merge = auto_merge(step, a, url, wd)
     outcome = "replied" if rv else "pr_opened"
     step.audit(outcome, step="finish", pr_url=url, result="in_review", repo=repo)
     gh_output("outcome", outcome)
     gh_output("pr_url", url)
-    return {"outcome": outcome, "branch": branch, "pr_url": url, "cost": cost}
+    return {"outcome": outcome, "branch": branch, "pr_url": url, "cost": cost,
+            **({"auto_merge": merge} if merge else {})}
