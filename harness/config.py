@@ -46,6 +46,8 @@ def _read_yaml(path: Path) -> dict:
 
 
 DOTENV = ".env"
+HUMAN_MERGE_OPTIONS = ("every-step", "no-open-questions")
+MERGE_METHODS = ("squash", "merge", "rebase")
 WORKSPACE_OPTIONS = ("worktree", "in-place")   # instructions.workspace; the first one is the default
 AGENT_RUNS_OPTIONS = ("ci", "local")           # runner.agent_runs; the first one is the default
 _DOTENV_LINE = re.compile(r"^\s*(?:export\s+|\$)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
@@ -318,6 +320,11 @@ def check_config(cfg: dict) -> list[str]:
                                               for x in extra):
         errors.append("instructions.extra_write_paths: must be a list of paths inside the code repo "
                       "(no leading '/', no '..')")
+    rv = cfg.get("review") or {}
+    if rv.get("human_merge", HUMAN_MERGE_OPTIONS[0]) not in HUMAN_MERGE_OPTIONS:
+        errors.append(f"review.human_merge: '{rv.get('human_merge')}' is not one of: {', '.join(HUMAN_MERGE_OPTIONS)}")
+    if rv.get("merge_method", MERGE_METHODS[0]) not in MERGE_METHODS:
+        errors.append(f"review.merge_method: '{rv.get('merge_method')}' is not one of: {', '.join(MERGE_METHODS)}")
     agent_runs = (cfg.get("runner") or {}).get("agent_runs", AGENT_RUNS_OPTIONS[0])
     if agent_runs not in AGENT_RUNS_OPTIONS:
         errors.append(f"runner.agent_runs: '{agent_runs}' is not one of: {', '.join(AGENT_RUNS_OPTIONS)}")

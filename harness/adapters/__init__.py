@@ -42,6 +42,9 @@ class PbiAdapter(ABC):
     def comment_pr(self, repo: str, pr, body: str) -> str:  # optional
         raise NotImplementedError
 
+    def set_auto_merge(self, repo: str, pr, on: bool, method: str = "squash") -> str:  # optional
+        raise NotImplementedError
+
 
 class NotBuiltYet(PbiAdapter):
     """Placeholder for adapters planned in phase 6."""
@@ -53,7 +56,7 @@ class NotBuiltYet(PbiAdapter):
         raise NotImplementedError(f"the '{self.name}' adapter is planned for phase 6")
 
     get_item = comment = set_status = open_pr = link = _no
-    pr_review_data = reply_thread = comment_pr = _no  # type: ignore[assignment]
+    pr_review_data = reply_thread = comment_pr = set_auto_merge = _no  # type: ignore[assignment]
 
 
 def get_adapter(cfg: dict, github=None) -> PbiAdapter:

@@ -189,6 +189,20 @@ class GitHubAdapter(PbiAdapter):
         out = self.gh.request("POST", f"/repos/{repo}/issues/{pr}/comments", {"body": body})
         return (out or {}).get("html_url", "")
 
+    def set_auto_merge(self, repo: str, pr, on: bool, method: str = "squash") -> str:
+        """Turn GitHub auto-merge on or off. GitHub merges when the required checks pass."""
+        node = (self.gh.get(f"/repos/{repo}/pulls/{int(pr)}") or {}).get("node_id")
+        if not node:
+            raise KeyError(f"PR {pr} not found in {repo}")
+        if on:
+            self.gh.graphql("mutation($id: ID!, $m: PullRequestMergeMethod!) { enablePullRequestAutoMerge("
+                            "input: {pullRequestId: $id, mergeMethod: $m}) { clientMutationId } }",
+                            {"id": node, "m": method.upper()})
+            return "enabled"
+        self.gh.graphql("mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) "
+                        "{ clientMutationId } }", {"id": node})
+        return "disabled"
+
     # ------------------------------------------------------------ project helpers
     def _load_project(self):
         if self._project is None:

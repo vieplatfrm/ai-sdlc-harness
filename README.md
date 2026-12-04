@@ -142,6 +142,13 @@ harness finish  --role po --pbi 1 [--no-pr]
 
 Exit codes: `0` done, `1` not ready or needs a human, `2` usage or setup error.
 
+**Auto-merge (`review.human_merge`).** By default a person merges every PR (`every-step`). Set
+`review.human_merge: no-open-questions` in `harness-overrides.yaml` and the harness turns on GitHub auto-merge for
+a PR whose output has no open question. An open question has no reviewer decision yet (no `Qn: X` choice; the
+agent's `(default)` does not count). GitHub merges when the required checks pass, so the repo needs "Allow
+auto-merge" and required checks. `review.merge_method` is `squash` (default), `merge` or `rebase`. A review run
+turns auto-merge off again if a question is open. If GitHub refuses, the run still passes and says so.
+
 **Agents only on your machine (`runner.agent_runs: local`).** By default CI starts the role agents
 (`ci`) and pays for the LLM API. Set `runner.agent_runs: local` in `harness-overrides.yaml` to stop that. CI
 still runs the validators, routes each event and marks stale specs, but it starts no agent. The CI run
