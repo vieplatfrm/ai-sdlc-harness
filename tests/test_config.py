@@ -153,3 +153,42 @@ def test_workflow_must_be_declared(cfg):
     bad = copy.deepcopy(cfg)
     bad["workflow"] = "nope"
     assert any("workflow 'nope' is not declared" in e for e in hc.check_config(bad))
+
+
+def test_lite_workflow_is_valid_and_uses_two_roles(cfg):
+    lite = copy.deepcopy(cfg)
+    lite["workflow"] = "lite"
+    assert hc.check_config(lite) == []
+    assert hc.workflow_roles(lite) == ["po", "pe"]
+    assert hc.workflow_roles(cfg) == ["po", "ba", "sa", "tl", "qe1", "dev", "qe2"]   # the pool holds both
+
+
+def test_a_code_role_is_found_by_its_outputs_not_its_name(cfg):
+    assert hc.is_code_role(cfg, "dev") and hc.is_code_role(cfg, "pe") and not hc.is_code_role(cfg, "qe2")
+    assert hc.branch_template(cfg, "pe") == "feature/{pbi}"
+    assert hc.role_for_branch(cfg, "feature/7") == {"role": "pe", "pbi": "7", "task": None}
+    assert hc.role_for_branch(cfg, "feature/7-T-02") == {"role": "dev", "pbi": "7", "task": "T-02"}
+    assert hc.role_for_branch(cfg, "spec/7/ba") == {"role": "ba", "pbi": "7", "task": None}
+    assert hc.role_for_branch(cfg, "main") is None
+
+
+def test_two_roles_may_write_one_path_only_when_no_workflow_has_both(cfg):
+    assert hc.check_config(cfg) == []                     # dev and pe both write src/**, in different workflows
+    bad = copy.deepcopy(cfg)
+    bad["workflows"]["lite"]["steps"].append({"id": "dev", "role": "dev", "needs": ["build"]})
+    assert any("path 'src/**' is also written by role" in e for e in hc.check_config(bad))
+
+
+def test_branch_check_follows_the_role_branch_template(cfg):
+    from harness.validators.code import check_branch_name
+    assert check_branch_name("feature/7", "pe", "7", None, cfg) == []
+    assert check_branch_name("feature/7-T-01", "pe", "7", None, cfg)
+    assert check_branch_name("feature/7-T-01", "dev", "7", "T-01", cfg) == []
+    assert check_branch_name("feature/7", "dev", "7", "T-01", cfg)
+
+
+def test_the_code_role_pe_gets_the_dev_instructions(cfg):
+    from harness import instructions_loader as il
+    names = {p.name for p in il.select(cfg, "pe")}
+    assert {"conventional.md", "gitflow.md"} <= names and "gherkin.md" in names
+    assert "conventional.md" not in {p.name for p in il.select(cfg, "ba")}

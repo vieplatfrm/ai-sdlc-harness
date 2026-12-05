@@ -164,9 +164,9 @@ def new_context(args) -> RunContext:
     if rcfg.get("per") == "task" and not args.task:
         raise UsageError(f"the {role} role runs per task: give --task (for example --task T-01)")
     code_dir = find_code_dir(cfg, specs_dir, getattr(args, "code_dir", None))
-    if role == "dev" and not code_dir and not in_ci():  # CI checks out the code repo in the run job
-        raise UsageError("the dev role needs the code repo: give --code-dir")
-    if role in rs.NEEDS_CODE and not code_dir and not in_ci():
+    if hc.is_code_role(cfg, role) and not code_dir and not in_ci():  # CI checks out the code repo in the run job
+        raise UsageError(f"the {role} role needs the code repo: give --code-dir")
+    if hc.needs_code(cfg, role) and not code_dir and not in_ci():
         print(f"note: no code repo found for {role}; the agent reads the specs only (use --code-dir)",
               file=sys.stderr)
 
@@ -185,7 +185,7 @@ def new_context(args) -> RunContext:
     alog.init_run(audit_dir, run_id=run_id, role=role, pbi_id=ctx.pbi, task=ctx.task,
                   source="ci" if in_ci() else "local", harness_version=cfg.get("harness_version"),
                   template_version=cfg.get("template_version"), model=ctx.model,
-                  repo=(cfg.get("repos") or {}).get("code" if role == "dev" else "specs"),
+                  repo=(cfg.get("repos") or {}).get("code" if hc.is_code_role(cfg, role) else "specs"),
                   repos=cfg.get("repos"))
     ctx.save()
     return ctx
@@ -288,19 +288,20 @@ def make_worktrees(ctx: RunContext, cfg: dict) -> list[str]:
     _fetch(specs_clone, specs_default)
     if code_clone:
         _fetch(code_clone, code_default)
-    work_clone = code_clone if ctx.role == "dev" else specs_clone
+    code_role = hc.is_code_role(cfg, ctx.role)
+    work_clone = code_clone if code_role else specs_clone
     if ctx.pr_number:  # rework: continue the PR branch
         _fetch(work_clone, branch, required=True)
 
-    if ctx.role == "dev":  # the agent reads merged specs; it writes code
+    if code_role:  # the agent reads merged specs; it writes code
         specs, _ = wt.create(specs_clone, root / "specs", gitutil.merged_ref(specs_clone, specs_default))
     else:
         start = f"origin/{branch}" if ctx.pr_number else gitutil.merged_ref(specs_clone, specs_default)
         specs, note = wt.create(specs_clone, root / "specs", start, branch, owned_root=owned)
         notes += [note] if note else []
     code = None
-    if code_clone and ctx.role in rs.NEEDS_CODE:
-        if ctx.role == "dev":
+    if code_clone and hc.needs_code(cfg, ctx.role):
+        if code_role:
             start = f"origin/{branch}" if ctx.pr_number else gitutil.merged_ref(code_clone, code_default)
             code, note = wt.create(code_clone, root / "code", start, branch, owned_root=owned)
             notes += [note] if note else []
@@ -323,7 +324,7 @@ def remove_worktrees(ctx: RunContext) -> None:
 
 
 def _work_clone(ctx: RunContext) -> Path:
-    return Path(ctx.code_clone or ctx.code_dir) if ctx.role == "dev" else Path(ctx.specs_clone or ctx.specs_dir)
+    return Path(ctx.code_clone or ctx.code_dir) if hc.is_code_role(ctx.cfg(), ctx.role) else Path(ctx.specs_clone or ctx.specs_dir)
 
 
 def switch_in_place(ctx: RunContext, cfg: dict) -> None:
@@ -515,7 +516,7 @@ def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
 
 def progress_rows(ctx: RunContext) -> list[dict] | None:
     """Rows for specs/<pbi>/progress.md, for a spec role's PR (G56). A failed lookup never fails the run."""
-    if ctx.role == "dev":
+    if hc.is_code_role(ctx.cfg(), ctx.role):
         return None
     try:
         import argparse
@@ -573,7 +574,7 @@ def summary(ctx: RunContext) -> None:
         # G44: a first run has no pr_number yet; the PR it just opened has one
         m = re.search(r"/pull/(\d+)", fin.get("pr_url") or "")
         pr = ctx.pr_number or (m.group(1) if m else "<n>")
-        respond = f"harness respond --pr {pr}{' --code' if ctx.role == 'dev' else ''}"
+        respond = f"harness respond --pr {pr}{' --code' if hc.is_code_role(ctx.cfg(), ctx.role) else ''}"
         if (ctx.cfg().get("runner") or {}).get("agent_runs", hc.AGENT_RUNS_OPTIONS[0]) == "local":
             say(f"         after a new review comment, run: {respond}")   # G36: CI starts no agent
         else:
@@ -621,14 +622,15 @@ def pbi_status(args) -> list[dict]:
     repos = cfg.get("repos") or {}
     code_dir = find_code_dir(cfg, specs_dir, getattr(args, "code_dir", None))
     rows = []
-    for role in hc.roles(cfg):
+    for role in hc.workflow_roles(cfg):
+        code = hc.is_code_role(cfg, role)
         tasks: list[str | None] = [None]
         if hc.role_cfg(cfg, role).get("per") == "task":
             plan = gitutil.show(specs_dir, ref, hc.spec_path(args.pbi, "plan.md")) or ""
             tasks = sorted(md.defined_ids(fm.body(plan), "T"))
             if not tasks:
                 rows.append({"role": role, "task": None, "artifact": "-", "status": "-", "pr": "-",
-                             "gate": "waits for plan.md"})
+                             "gate": "waits for plan.md", "code": code})
                 continue
         for task in tasks:
             step = rs.Step(cfg=cfg, role=role, pbi=str(args.pbi), task=task, pr_number=None,
@@ -645,7 +647,7 @@ def pbi_status(args) -> list[dict]:
                         status = fm.parse(text).get("status") or "?"
                     except Exception:
                         status = "bad front matter"
-            pr = _pr_state(gh, repos.get("code") if role == "dev" else repos.get("specs"), branch)
+            pr = _pr_state(gh, repos.get("code") if code else repos.get("specs"), branch)
             if artifact != "-" and status != "stale":
                 gate = "done"
             elif pr == UNKNOWN_PR and artifact == "-":  # G53: a merged task must not look ready
@@ -653,7 +655,7 @@ def pbi_status(args) -> list[dict]:
             elif pr.endswith(("open", "merged")) and artifact == "-":
                 gate = "in review" if pr.endswith("open") else "done"
                 if pr.endswith("open"):
-                    n = _to_answer(cfg, gh, repos.get("code") if role == "dev" else repos.get("specs"),
+                    n = _to_answer(cfg, gh, repos.get("code") if code else repos.get("specs"),
                                    pr.split()[0].lstrip("#"))
                     if n:
                         gate = f"in review: {n} to answer"
@@ -664,7 +666,7 @@ def pbi_status(args) -> list[dict]:
                 gate = report["result"] if not failed else \
                     ("NOT READY: " + "; ".join(f"{c['id']} {c['detail']}" for c in failed))[:120]
             rows.append({"role": role, "task": task, "artifact": artifact, "status": status, "pr": pr,
-                         "gate": gate})
+                         "gate": gate, "code": code})
     return apply_workflow(cfg, rows)
 
 
@@ -686,7 +688,7 @@ def apply_workflow(cfg: dict, rows: list[dict]) -> list[dict]:
 def _run_cmd(pbi, row) -> str:
     if row["gate"].startswith("in review:"):
         pr = row["pr"].split()[0].lstrip("#")
-        return f"harness respond --pr {pr}" + (" --code" if row["role"] == "dev" else "")
+        return f"harness respond --pr {pr}" + (" --code" if row.get("code") else "")
     return f"harness run --role {row['role']} --pbi {pbi}" + (f" --task {row['task']}" if row["task"] else "")
 
 
@@ -750,15 +752,11 @@ def cmd_respond(args) -> int:
         raise UsageError(f"PR #{args.pr} not found in {repo} (or no GitHub token)")
     if pr.get("state") != "open":
         raise UsageError(f"PR #{args.pr} in {repo} is {pr.get('state')}")
-    m = ops.SPEC_BRANCH_RE.fullmatch(head)
-    f = ops.FEATURE_BRANCH_RE.fullmatch(head)
-    if m:
-        args.role, args.pbi, args.task = m.group("role"), m.group("pbi"), None
-    elif f:
-        args.role, args.pbi, args.task = "dev", f.group("pbi"), f.group("task")
-    else:
-        raise UsageError(f"PR #{args.pr} is on {head}: not a harness branch (spec/<pbi>/<role> or "
-                         "feature/<pbi>-<task>)")
+    owner = hc.role_for_branch(hc.load_config(_specs_dir(args)), head)
+    if not owner:
+        raise UsageError(f"PR #{args.pr} is on {head}: not a harness branch (spec/<pbi>/<role> or the "
+                         "branch of a code role, for example feature/<pbi>-<task>)")
+    args.role, args.pbi, args.task = owner["role"], owner["pbi"], owner["task"]
     args.pr_number, args.offline = str(args.pr), False
     say(f"PR #{args.pr} ({head}): the {args.role} agent answers its reviewers")
     return cmd_run(args)

@@ -95,7 +95,7 @@ def cmd_exit(args) -> int:
     today = dt.date.fromisoformat(args.today) if args.today else None
     if args.stamp:  # G40: write the harness front matter first, as the Stop hook does
         specs = Path(args.repo).resolve()
-        work = Path(args.code_repo).resolve() if args.role == "dev" and args.code_repo else specs
+        work = Path(args.code_repo).resolve() if hc.is_code_role(cfg, args.role) and args.code_repo else specs
         ref = gitutil.default_branch(specs, (cfg.get("repos") or {}).get("specs_default_branch", "main"))
         ops.stamp(cfg, args.role, args.pbi, work, specs, gitutil.resolve_ref(specs, ref), task=args.task)
     reports = ops.exit_gate(cfg, args.role, args.pbi, Path(args.repo).resolve(), task=args.task,
@@ -234,15 +234,15 @@ def cmd_ci(args) -> int:
                     if status == "draft":
                         fail(f"{f}: status is draft. A draft cannot merge")
     else:
-        m = ops.FEATURE_BRANCH_RE.fullmatch(branch)
-        if m:
-            reports += ops.exit_gate(cfg, "dev", m.group("pbi"), repo, task=m.group("task"),
+        owner = hc.role_for_branch(cfg, branch)
+        if owner and hc.is_code_role(cfg, owner["role"]):
+            reports += ops.exit_gate(cfg, owner["role"], owner["pbi"], repo, task=owner["task"],
                                      code_repo=code, base=args.base, head=args.head, branch=branch)
         else:
             ctx = v.Context(cfg=cfg, repo_dir=code, code_repo=code)
             reports.append(ops.OutputReport("code:lint+tests", v.run(["lint", "tests"], ctx)))
 
-    harness_branch = ops.SPEC_BRANCH_RE.fullmatch(branch) or ops.FEATURE_BRANCH_RE.fullmatch(branch)
+    harness_branch = hc.role_for_branch(cfg, branch)
     if args.pr_body_file and harness_branch:
         p = Path(args.pr_body_file)
         ctx = v.Context(cfg=cfg, path=p, text=p.read_text(encoding="utf-8"))

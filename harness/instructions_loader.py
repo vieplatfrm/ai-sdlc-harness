@@ -9,7 +9,6 @@ from harness import config as hc
 INSTR = HARNESS_DIR / "instructions"
 
 # Which roles use which catalog slot (section 7, "Role" column).
-ALL = ("po", "ba", "sa", "tl", "qe1", "dev", "qe2")
 
 
 def select(cfg: dict, role: str) -> list[Path]:
@@ -17,7 +16,7 @@ def select(cfg: dict, role: str) -> list[Path]:
     files: list[str] = []
 
     def add(rel: str, *roles: str) -> None:
-        if role in (roles or ALL):
+        if not roles or role in roles or ("dev" in roles and hc.is_code_role(cfg, role)):
             files.append(rel)
 
     add(f"language/{i.get('language', 'ste100')}.md")

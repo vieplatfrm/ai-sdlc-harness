@@ -142,6 +142,21 @@ harness finish  --role po --pbi 1 [--no-pr]
 
 Exit codes: `0` done, `1` not ready or needs a human, `2` usage or setup error.
 
+**Choose a workflow.** `roles:` is a pool. A workflow (`workflows.<name>.steps`) names the roles it uses, their
+order and what each step `needs`, and `workflow:` picks the one that a PBI follows. Two ship with the harness:
+
+| Workflow | Steps | Use |
+|---|---|---|
+| `sdlc` (default) | PO, BA, SA, TL, QE-1, Dev (one run for each task), QE-2 | The full chain with specs, plan, test spec and quality report |
+| `lite` | PO, PE | The PO writes the product file. The Product Engineer designs, builds and tests the whole PBI in one code PR (`feature/<pbi>`, notes in `docs/engineering/<pbi>.md`) |
+
+Set `workflow: lite` in `harness-overrides.yaml` to use the small one. Status, `next`, `plan`, the progress file and
+the orchestrator follow the chosen workflow and ignore the other roles. A role that writes the code repo (a `repo:
+code` output) is a code role: it gets a work tree in the code repo, the commit guard and the dev instructions, and its
+PR goes to the code repo. To add a workflow, add steps (and roles if needed) in `harness-overrides.yaml`.
+`config-check` rejects an unknown role, a step order that breaks a role input, and two roles that write one path in
+the same workflow.
+
 **Workflow and orchestrator.** The workflow is declared in `harness.yaml`: `workflow: sdlc` names it and
 `workflows.sdlc.steps` lists the steps (`id`, `role`, `needs`). A step starts after the steps it `needs` are merged,
 and `max_parallel` limits the steps in review at once (dev tasks run one by one by default). `config-check` rejects

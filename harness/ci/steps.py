@@ -28,7 +28,7 @@ from harness import config as hc  # noqa: E402
 from harness import gitutil  # noqa: E402
 from harness import runner_stages as rs  # noqa: E402
 from harness.gates import ops  # noqa: E402
-from harness.runner_stages import BOT_EMAIL, BOT_NAME, NEEDS_CODE, run_git  # noqa: E402,F401
+from harness.runner_stages import BOT_EMAIL, BOT_NAME, run_git  # noqa: E402,F401
 
 
 def env_path(name: str) -> Path | None:
@@ -46,7 +46,7 @@ def load_cfg() -> dict:
 def step_from_args(args) -> rs.Step:
     return rs.Step(cfg=load_cfg(), role=args.role, pbi=str(args.pbi), task=args.task or None,
                    pr_number=args.pr_number or None, specs_dir=specs_dir(),
-                   code_dir=env_path("HARNESS_CODE_DIR") or (Path.cwd() if args.role == "dev" else None),
+                   code_dir=env_path("HARNESS_CODE_DIR") or (Path.cwd() if hc.is_code_role(load_cfg(), args.role) else None),
                    audit_dir=env_path("HARNESS_AUDIT_DIR"))
 
 
@@ -60,11 +60,11 @@ def cmd_config(args) -> int:
         "specs_repo": repos.get("specs", ""),
         "code_repo": repos.get("code", ""),
         "code_branch": repos.get("code_default_branch", "develop"),
-        "needs_code": str(args.role in NEEDS_CODE).lower(),
+        "needs_code": str(hc.needs_code(cfg, args.role)).lower(),
         "model": rs.model_for(cfg, args.role),
         "audit_owner": audit_repo.split("/")[0] if "/" in audit_repo else "",
         "audit_name": audit_repo.split("/")[-1] if "/" in audit_repo else "",
-        "work": "code" if args.role == "dev" else "specs",
+        "work": "code" if hc.is_code_role(cfg, args.role) else "specs",
     }
     for k, v in out.items():
         print(f"{k}={v}")
@@ -121,7 +121,7 @@ def route_review(cfg: dict, event_name: str, event: dict, lookup=lookup_pr) -> d
         p = event.get("client_payload") or {}
         if not discussion and p.get("state") != "changes_requested":
             return None
-        return _job("dev", p["pbi"], p.get("task", ""), pr_number=p["pr_number"])
+        return _job(p.get("role") or next((r for r in hc.workflow_roles(cfg) if hc.is_code_role(cfg, r)), "dev"), p["pbi"], p.get("task", ""), pr_number=p["pr_number"])
     if (event.get("sender") or {}).get("type") == "Bot":
         return None
     if event_name == "pull_request_review":
@@ -140,12 +140,9 @@ def route_review(cfg: dict, event_name: str, event: dict, lookup=lookup_pr) -> d
         pr = lookup((event.get("repository") or {}).get("full_name", ""), issue["number"])
         pr["number"] = issue["number"]
         head = (pr.get("head") or {}).get("ref", "")
-    m = ops.SPEC_BRANCH_RE.fullmatch(head)
-    if m:
-        return _job(m.group("role"), m.group("pbi"), pr_number=pr["number"])
-    m = ops.FEATURE_BRANCH_RE.fullmatch(head)
-    if m:  # a code PR reviewed in the specs repo's own events (not usual: the code repo dispatches)
-        return _job("dev", m.group("pbi"), m.group("task"), pr_number=pr["number"])
+    owner = hc.role_for_branch(cfg, head)  # a code PR here is not usual: the code repo dispatches
+    if owner:
+        return _job(owner["role"], owner["pbi"], owner["task"] or "", pr_number=pr["number"])
     return None
 
 
@@ -190,7 +187,7 @@ def route_event(cfg: dict, repo: Path, event_name: str, event: dict, push_stale:
             for name in stale:
                 marked.append(f"specs/{pbi}/{name}")
                 role = hc.producer_of(cfg, Path(name).name)
-                if role and role != "dev":
+                if role and not hc.is_code_role(cfg, role):
                     jobs.append(_job(role, pbi))   # run the stale role again (D11)
             jobs += [_job(n["role"], n["pbi"], n["task"]) for n in ops.next_roles(cfg, repo, pbi, "HEAD", changed)]
         if marked and push_stale:
