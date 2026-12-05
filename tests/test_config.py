@@ -172,7 +172,7 @@ def test_lite_workflow_is_valid_and_has_its_own_steps(cfg):
 
 
 def test_roles_only_pick_the_agent(cfg):
-    assert set(cfg["role_pool"]["sa"]) == {"label", "agent", "model"}
+    assert set(cfg["role_pool"]["sa"]) == {"label", "title", "agent", "model"}
     assert hc.role_cfg(cfg, "solution")["agent"] == "sdlc-harness:sa" and hc.role_cfg(cfg, "solution")["model"] == "strong"
     assert hc.role_cfg(cfg, "solution")["role"] == "sa"
 
@@ -221,3 +221,11 @@ def test_the_instructions_follow_the_role_of_the_step(cfg):
     lite = hc.resolve({**copy.deepcopy(cfg), "workflow": "lite"})
     assert {"conventional.md", "gitflow.md"} <= names(lite, "build")      # a code step gets the dev instructions
     assert names(lite, "product") == names(cfg, "product")
+
+
+def test_every_role_has_a_label_a_full_title_and_an_agent(cfg):
+    assert cfg["role_pool"]["po"]["title"] == "Product Owner" and cfg["role_pool"]["pe"]["title"] == "Product Engineer"
+    assert hc.role_title(cfg, "solution") == "Solution Architect"
+    bad = copy.deepcopy(cfg)
+    del bad["role_pool"]["ba"]["title"]
+    assert any("roles.ba: needs a `title`" in e for e in hc.check_config(bad))

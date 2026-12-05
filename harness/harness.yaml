@@ -279,44 +279,53 @@ workflows:
               - template
 
 # Roles only pick the agent and the model tier. What a step does is in `workflows.<name>.steps`.
+# `label` is the short name in logs and tables. `title` is the full name, so a reader of this file knows the role.
 roles:
   po:
     label: PO
+    title: Product Owner
     agent: sdlc-harness:po
     model: standard
 
   ba:
     label: BA
+    title: Business Analyst
     agent: sdlc-harness:ba
     model: standard
 
   sa:
     label: SA
+    title: Solution Architect
     agent: sdlc-harness:sa
     model: strong
 
   tl:
     label: TL
+    title: Technical Lead
     agent: sdlc-harness:tl
     model: standard
 
   qe1:
     label: QE-1
+    title: Quality Engineer, test design
     agent: sdlc-harness:qe1
     model: standard
 
   dev:
     label: Dev
+    title: Developer
     agent: sdlc-harness:dev
     model: standard
 
   qe2:
     label: QE-2
+    title: Quality Engineer, verification
     agent: sdlc-harness:qe2
     model: standard
 
   pe:
     label: PE
+    title: Product Engineer
     agent: sdlc-harness:pe
     model: standard
 
