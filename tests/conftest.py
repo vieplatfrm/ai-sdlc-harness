@@ -19,12 +19,12 @@ from harness.gates import ops  # noqa: E402
 FIXTURES = ROOT / "tests" / "fixtures" / "specs" / "123"
 PBI = "123"
 ROLE_FILES = {
-    "po": ["product.md"],
-    "ba": ["requirements.md"],
-    "sa": ["solution.md", "adr/ADR-01.md"],
-    "tl": ["plan.md"],
-    "qe1": ["test-spec.md"],
-    "qe2": ["quality-report.md"],
+    "product": ["product.md"],
+    "requirements": ["requirements.md"],
+    "solution": ["solution.md", "adr/ADR-01.md"],
+    "plan": ["plan.md"],
+    "test-spec": ["test-spec.md"],
+    "quality": ["quality-report.md"],
 }
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -91,7 +91,7 @@ def merge_role(cfg):
             dst = spec_dir / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(FIXTURES / rel, dst)
-        if role == "sa":
+        if role == "solution":
             write_diagrams(spec_dir)
         if edit:
             edit(spec_dir)

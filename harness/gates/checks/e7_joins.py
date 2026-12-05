@@ -38,8 +38,8 @@ def task_deps(plan_body: str) -> dict[str, list[str]]:
 
 
 def branch_for(ctx: GateContext, task: str) -> str:
-    tpl = next((o.branch for o in hc.role_outputs(ctx.cfg, "dev") if o.branch), "feature/{pbi}-{task}")
-    return hc.expand(tpl, ctx.pbi, task)
+    step = hc.task_step(ctx.cfg)
+    return hc.expand(hc.branch_template(ctx.cfg, step) if step else "feature/{pbi}-{task}", ctx.pbi, task)
 
 
 def run(ctx: GateContext) -> CheckResult:

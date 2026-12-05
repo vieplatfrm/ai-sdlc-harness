@@ -39,7 +39,7 @@ def default_rows(cfg: dict, pbi) -> list[dict]:
     """The first version of the file: the PO is ready, every later role waits. Per-task roles are one row
     until the plan names the tasks."""
     rows = []
-    for i, role in enumerate(hc.workflow_roles(cfg)):
+    for i, role in enumerate(hc.roles(cfg)):
         per_task = hc.role_cfg(cfg, role).get("per") == "task"
         rows.append({"role": role, "task": None, "artifact": "-", "status": "-", "pr": "-",
                      "gate": "READY" if i == 0 else ("waits for plan.md" if per_task else "NOT READY: waits for the step before")})

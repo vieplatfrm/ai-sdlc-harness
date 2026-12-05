@@ -12,10 +12,10 @@ def errors(findings):
     return [str(f) for f in findings if f.severity == v.ERROR]
 
 
-@pytest.mark.parametrize("role", ["po", "ba", "sa", "tl", "qe1"])
+@pytest.mark.parametrize("role", ["product", "requirements", "solution", "plan", "test-spec"])
 def test_dummy_spec_passes_every_validator(specs_repo, merge_role, cfg, role):
     """Phase 1 exit check: one dummy spec passes every validator."""
-    order = ["po", "ba", "sa", "tl", "qe1"]
+    order = ["product", "requirements", "solution", "plan", "test-spec"]
     for r in order[: order.index(role) + 1]:
         merge_role(specs_repo, r)
     reports = ops.exit_gate(cfg, role, PBI, specs_repo, today=dt.date(2030, 1, 1))
@@ -27,9 +27,9 @@ def test_dummy_spec_passes_every_validator(specs_repo, merge_role, cfg, role):
 
 
 def test_quality_report_passes(specs_repo, merge_role, cfg):
-    for r in ["po", "ba", "sa", "tl", "qe1", "qe2"]:
+    for r in ["product", "requirements", "solution", "plan", "test-spec", "quality"]:
         merge_role(specs_repo, r)
-    reports = ops.exit_gate(cfg, "qe2", PBI, specs_repo, today=dt.date(2030, 1, 1))
+    reports = ops.exit_gate(cfg, "quality", PBI, specs_repo, today=dt.date(2030, 1, 1))
     assert all(r.ok for r in reports), [errors(r.findings) for r in reports]
 
 
@@ -43,7 +43,7 @@ def ctx_for(cfg, text, template, tmp_path=None, name="artifact.md"):
 
 
 def test_missing_output_fails(specs_repo, cfg):
-    reports = ops.exit_gate(cfg, "po", PBI, specs_repo)
+    reports = ops.exit_gate(cfg, "product", PBI, specs_repo)
     assert reports and not reports[0].ok
     assert "required output is missing" in str(reports[0].findings[0])
 

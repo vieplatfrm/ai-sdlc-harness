@@ -478,12 +478,13 @@ def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
         say(f"agent: skipped ({stop})")
         return 0
     text = rs.prompt(ctx.role, ctx.pbi, ctx.task, work)
-    base = [claude_bin(), "--plugin-dir", str(HARNESS_HOME), "--agent", f"sdlc-harness:{ctx.role}",
+    agent = hc.role_cfg(cfg, ctx.role).get("agent") or f"sdlc-harness:{ctx.role}"
+    base = [claude_bin(), "--plugin-dir", str(HARNESS_HOME), "--agent", agent,
             "--model", ctx.model, *ISOLATION_ARGS]
     env = agent_env(ctx, cfg)
     alog.append(Path(ctx.audit_dir), {"event": "agent_started", "role": ctx.role, "pbi_id": ctx.pbi,
                                       "step": "agent", "result": "interactive" if interactive else "headless"})
-    say(f"agent: sdlc-harness:{ctx.role} ({ctx.model}) in {work}")
+    say(f"agent: {agent} ({ctx.model}) in {work}")
     say(f"prompt: {text}")
     if interactive:
         say("Interactive session: the prompt is sent for you. Exit Claude (/exit) when the agent is done.\n")
@@ -622,7 +623,7 @@ def pbi_status(args) -> list[dict]:
     repos = cfg.get("repos") or {}
     code_dir = find_code_dir(cfg, specs_dir, getattr(args, "code_dir", None))
     rows = []
-    for role in hc.workflow_roles(cfg):
+    for role in hc.roles(cfg):
         code = hc.is_code_role(cfg, role)
         tasks: list[str | None] = [None]
         if hc.role_cfg(cfg, role).get("per") == "task":
@@ -673,12 +674,11 @@ def pbi_status(args) -> list[dict]:
 def apply_workflow(cfg: dict, rows: list[dict]) -> list[dict]:
     """G57: a step that is ready by its entry gate still waits for the steps it `needs` in the workflow."""
     wf = hc.workflow(cfg)
-    by_role = {s["role"]: s["id"] for s in wf["steps"]}
-    done = {sid: all(r["gate"] == "done" for r in rows if by_role.get(r["role"]) == sid) for sid in by_role.values()}
     needs = {s["id"]: s["needs"] for s in wf["steps"]}
+    done = {sid: all(r["gate"] == "done" for r in rows if r["role"] == sid) for sid in needs}
     for r in rows:
-        sid = by_role.get(r["role"])
-        if sid and r["gate"] in READY:
+        sid = r["role"]   # the row's "role" is the step id
+        if sid in needs and r["gate"] in READY:
             unmet = [n for n in needs[sid] if not done.get(n)]
             if unmet:
                 r["gate"] = "NOT READY: workflow: waits for " + ", ".join(unmet)
@@ -699,10 +699,11 @@ def _actionable(row) -> bool:
 def cmd_status(args) -> int:
     rows = pbi_status(args)
     say(f"PBI {args.pbi}")
-    say(f"{'role':<12}{'artifact':<34}{'status':<10}{'PR':<14}gate")
-    for r in rows:
-        name = r["role"] + (f" {r['task']}" if r["task"] else "")
-        say(f"{name:<12}{r['artifact']:<34}{r['status']:<10}{r['pr']:<14}{r['gate']}")
+    names = [r["role"] + (f" {r['task']}" if r["task"] else "") for r in rows]
+    w = max([len("step")] + [len(n) for n in names]) + 2
+    say(f"{'step':<{w}}{'artifact':<34}{'status':<10}{'PR':<14}gate")
+    for name, r in zip(names, rows):
+        say(f"{name:<{w}}{r['artifact']:<34}{r['status']:<10}{r['pr']:<14}{r['gate']}")
     ready = [r for r in rows if _actionable(r)]
     if ready:
         say("\nnext: " + "\n      ".join(_run_cmd(args.pbi, r) for r in ready))

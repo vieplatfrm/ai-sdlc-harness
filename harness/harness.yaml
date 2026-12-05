@@ -68,226 +68,257 @@ network:
   allow_during_render:
     - esm.sh
 
-workflow: sdlc                       # the workflow a PBI follows (a key of `workflows`). Set `workflow: lite` for the small one.
-                                     # `roles` below is the pool of roles. A workflow uses the ones its steps name.
+workflow: sdlc                       # the workflow a PBI follows (a key of `workflows`). `lite` is the small one.
 
+# A workflow is a list of steps. A step names the role (the agent that does it) and holds everything the step
+# does: `needs` (steps that must be merged first), `inputs`, `outputs`, `per`, `entry_trace`, validators.
+# Nothing is shared between workflows: each one says all it needs. The harness picks the agent from `roles`.
 workflows:
   sdlc:
     description: Product to quality report. A person merges each PR (see review.human_merge).
     max_parallel: 1                  # steps that may be in review at the same time (dev tasks run one by one)
-    steps:                           # order: a step starts after all steps in `needs` are done (merged)
-      - id: po
+    steps:
+      - id: product
         role: po
-      - id: ba
+        inputs:
+          - pbi
+        outputs:
+          - path: specs/{pbi}/product.md
+            template: product
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - questions
+
+      - id: requirements
         role: ba
         needs:
-          - po
-      - id: sa
+          - product
+        inputs:
+          - product.md
+        outputs:
+          - path: specs/{pbi}/requirements.md
+            template: requirements
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - questions
+              - gherkin
+              - iso29148
+              - iso25010
+              - diagrams
+          - path: specs/{pbi}/diagrams/ba-*
+            kind: diagram
+            optional: true
+
+      - id: solution
         role: sa
+        reads_code: true
         needs:
-          - ba
-      - id: tl
+          - requirements
+        inputs:
+          - requirements.md
+        entry_trace:
+          - id: REQ
+            defined_in: requirements.md
+            must_appear_in: requirements.md
+            tagged: true                 # every REQ has an @REQ-nn scenario
+        outputs:
+          - path: specs/{pbi}/solution.md
+            template: solution-4plus1
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - questions
+              - views
+              - asvs
+              - diagrams
+          - path: specs/{pbi}/adr/*.md
+            template: adr-madr
+            optional: true
+            validators:
+              - template
+          - path: specs/{pbi}/diagrams/sa-*
+            kind: diagram
+            optional: true
+
+      - id: plan
         role: tl
         needs:
-          - sa
-      - id: qe1
+          - solution
+        inputs:
+          - solution.md
+        outputs:
+          - path: specs/{pbi}/plan.md
+            template: plan
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - questions
+              - trace
+
+      - id: test-spec
         role: qe1
         needs:
-          - tl
-      - id: dev
-        role: dev                    # `per: task` of the role: one run for each task in plan.md
+          - plan
+        inputs:
+          - requirements.md
+          - solution.md
+          - plan.md
+        entry_trace:
+          - id: REQ
+            defined_in: requirements.md
+            must_appear_in: requirements.md
+            tagged: true
+          - id: REQ
+            defined_in: requirements.md
+            must_appear_in: plan.md
+        outputs:
+          - path: specs/{pbi}/test-spec.md
+            template: test-spec
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - trace
+
+      - id: implement
+        role: dev
         needs:
-          - qe1
-      - id: qe2
+          - test-spec
+        per: task
+        inputs:
+          - plan.md
+          - test-spec.md
+        entry_trace:
+          - id: REQ
+            defined_in: requirements.md
+            must_appear_in: test-spec.md
+        outputs:
+          - repo: code
+            branch: feature/{pbi}-{task}
+            paths:
+              - src/**
+              - tests/**
+            validators:
+              - commits
+              - lint
+              - tests
+          - repo: code
+            path: docs/dev-notes/{pbi}-{task}.md
+            template: dev-notes
+            validators:
+              - template
+              - trace
+
+      - id: quality
         role: qe2
+        reads_code: true
         needs:
-          - dev                      # every dev task is merged
+          - implement
+        inputs:
+          - test-spec.md
+          - code_prs: all-tasks-of(plan.md)
+        outputs:
+          - path: specs/{pbi}/quality-report.md
+            template: quality-report
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - trace
 
   lite:
-    description: Two roles. The PO writes the product file. The PE designs, builds and tests it in one code PR.
+    description: Two steps. The PO writes the product file. The PE designs, builds and tests it in one code PR.
     max_parallel: 1
     steps:
-      - id: po
+      - id: product
         role: po
+        inputs:
+          - pbi
+        outputs:
+          - path: specs/{pbi}/product.md
+            template: product
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - questions
+
       - id: build
         role: pe
         needs:
-          - po
+          - product
+        inputs:
+          - product.md
+        outputs:
+          - repo: code
+            branch: feature/{pbi}
+            paths:
+              - src/**
+              - tests/**
+            validators:
+              - commits
+              - lint
+              - tests
+          - repo: code
+            path: docs/engineering/{pbi}.md
+            template: engineering-notes
+            validators:
+              - template
 
+# Roles only pick the agent and the model tier. What a step does is in `workflows.<name>.steps`.
 roles:
   po:
     label: PO
+    agent: sdlc-harness:po
     model: standard
-    inputs:
-      - pbi
-    outputs:
-      - path: specs/{pbi}/product.md
-        template: product
-        validators:
-          - frontmatter
-          - template
-          - ste
-          - budget
-          - questions
 
   ba:
     label: BA
+    agent: sdlc-harness:ba
     model: standard
-    inputs:
-      - product.md
-    outputs:
-      - path: specs/{pbi}/requirements.md
-        template: requirements
-        validators:
-          - frontmatter
-          - template
-          - ste
-          - budget
-          - questions
-          - gherkin
-          - iso29148
-          - iso25010
-          - diagrams
-      - path: specs/{pbi}/diagrams/ba-*
-        kind: diagram
-        optional: true
 
   sa:
     label: SA
+    agent: sdlc-harness:sa
     model: strong
-    inputs:
-      - requirements.md
-    entry_trace:
-      - id: REQ
-        defined_in: requirements.md
-        must_appear_in: requirements.md
-        tagged: true                 # every REQ has an @REQ-nn scenario
-    outputs:
-      - path: specs/{pbi}/solution.md
-        template: solution-4plus1
-        validators:
-          - frontmatter
-          - template
-          - ste
-          - budget
-          - questions
-          - views
-          - asvs
-          - diagrams
-      - path: specs/{pbi}/adr/*.md
-        template: adr-madr
-        optional: true
-        validators:
-          - template
-      - path: specs/{pbi}/diagrams/sa-*
-        kind: diagram
-        optional: true
 
   tl:
     label: TL
+    agent: sdlc-harness:tl
     model: standard
-    inputs:
-      - solution.md
-    outputs:
-      - path: specs/{pbi}/plan.md
-        template: plan
-        validators:
-          - frontmatter
-          - template
-          - ste
-          - budget
-          - questions
-          - trace
 
   qe1:
     label: QE-1
+    agent: sdlc-harness:qe1
     model: standard
-    inputs:
-      - requirements.md
-      - solution.md
-      - plan.md
-    entry_trace:
-      - id: REQ
-        defined_in: requirements.md
-        must_appear_in: requirements.md
-        tagged: true
-      - id: REQ
-        defined_in: requirements.md
-        must_appear_in: plan.md
-    outputs:
-      - path: specs/{pbi}/test-spec.md
-        template: test-spec
-        validators:
-          - frontmatter
-          - template
-          - ste
-          - budget
-          - trace
 
   dev:
     label: Dev
+    agent: sdlc-harness:dev
     model: standard
-    per: task
-    inputs:
-      - plan.md
-      - test-spec.md
-    entry_trace:
-      - id: REQ
-        defined_in: requirements.md
-        must_appear_in: test-spec.md
-    outputs:
-      - repo: code
-        branch: feature/{pbi}-{task}
-        paths:
-          - src/**
-          - tests/**
-        validators:
-          - commits
-          - lint
-          - tests
-      - repo: code
-        path: docs/dev-notes/{pbi}-{task}.md
-        template: dev-notes
-        validators:
-          - template
-          - trace
 
   qe2:
     label: QE-2
+    agent: sdlc-harness:qe2
     model: standard
-    inputs:
-      - test-spec.md
-      - code_prs: all-tasks-of(plan.md)
-    outputs:
-      - path: specs/{pbi}/quality-report.md
-        template: quality-report
-        validators:
-          - frontmatter
-          - template
-          - ste
-          - budget
-          - trace
 
-  pe:                                # workflow `lite`: design, code and tests for a whole PBI in one code PR
+  pe:
     label: PE
+    agent: sdlc-harness:pe
     model: standard
-    inputs:
-      - product.md
-    outputs:
-      - repo: code
-        branch: feature/{pbi}
-        paths:
-          - src/**
-          - tests/**
-        validators:
-          - commits
-          - lint
-          - tests
-      - repo: code
-        path: docs/engineering/{pbi}.md
-        template: engineering-notes
-        validators:
-          - template
 
 # Rules for the `trace` validator (P13).
 trace:

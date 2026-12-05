@@ -119,7 +119,7 @@ def check_commits(ctx: Context) -> list[Finding]:
         branch = ctx.head
     else:
         branch = gitutil.current_branch(repo)
-    for p in check_branch_name(branch, ctx.role or "dev", ctx.pbi, ctx.task, ctx.cfg):
+    for p in check_branch_name(branch, ctx.role, ctx.pbi, ctx.task, ctx.cfg) if ctx.role else check_branch_name(branch, "dev", ctx.pbi, ctx.task):
         out.append(Finding(v, p))
     return out
 

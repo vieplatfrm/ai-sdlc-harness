@@ -103,21 +103,21 @@ def test_replies_fail(cfg, replies, changed, expect):
 
 # ---------------------------------------------------------------- routing
 
-def review_event(state, ref=f"spec/{PBI}/po", body="", sender="User", pr_state="open"):
+def review_event(state, ref=f"spec/{PBI}/product", body="", sender="User", pr_state="open"):
     return {"action": "submitted", "sender": {"type": sender},
             "review": {"state": state, "body": body},
             "pull_request": {"number": 9, "state": pr_state, "head": {"ref": ref}}}
 
 
 @pytest.mark.parametrize("event,expected", [
-    (review_event("commented"), "po"),
-    (review_event("changes_requested"), "po"),
+    (review_event("commented"), "product"),
+    (review_event("changes_requested"), "product"),
     (review_event("approved"), None),
     (review_event("commented", sender="Bot"), None),
     (review_event("commented", body="x " + M("t1", "r1")), None),
     (review_event("commented", ref="topic/foo"), None),
     (review_event("commented", pr_state="closed"), None),
-    (review_event("commented", ref=f"feature/{PBI}-T-01"), "dev"),
+    (review_event("commented", ref=f"feature/{PBI}-T-01"), "implement"),
 ])
 def test_route_reviews(cfg, event, expected):
     job = steps.route_review(cfg, "pull_request_review", event)
@@ -128,12 +128,12 @@ def test_route_reviews(cfg, event, expected):
 
 def test_route_pr_comments(cfg):
     def lookup(repo, n):
-        return {"head": {"ref": f"spec/{PBI}/ba"}, "state": "open"}
+        return {"head": {"ref": f"spec/{PBI}/requirements"}, "state": "open"}
     ev = {"action": "created", "sender": {"type": "User"}, "repository": {"full_name": "o/specs"},
           "issue": {"number": 9, "state": "open", "pull_request": {"url": "u"}},
           "comment": {"body": "Why two stories?"}}
     assert steps.route_review(cfg, "issue_comment", ev, lookup) == \
-        {"role": "ba", "pbi": PBI, "task": "", "pr_number": "9"}
+        {"role": "requirements", "pbi": PBI, "task": "", "pr_number": "9"}
     plain_issue = {**ev, "issue": {"number": 1, "state": "open"}}                # a PBI comment
     ours = {**ev, "comment": {"body": "ok " + M("c1", "r1")}}
     for e in (plain_issue, ours):
@@ -144,11 +144,11 @@ def test_route_code_repo_dispatch_and_switch_off(cfg):
     ev = {"action": "harness-review",
           "client_payload": {"pbi": PBI, "task": "T-01", "pr_number": "4", "state": "commented"}}
     assert steps.route_event(cfg, Path("."), "repository_dispatch", ev) == \
-        [{"role": "dev", "pbi": PBI, "task": "T-01", "pr_number": "4"}]
+        [{"role": "implement", "pbi": PBI, "task": "T-01", "pr_number": "4"}]
     cfg["review"] = {"discussion": False}
     assert steps.route_event(cfg, Path("."), "repository_dispatch", ev) == []
     assert steps.route_review(cfg, "pull_request_review", review_event("commented")) is None
-    assert steps.route_review(cfg, "pull_request_review", review_event("changes_requested"))["role"] == "po"
+    assert steps.route_review(cfg, "pull_request_review", review_event("changes_requested"))["role"] == "product"
 
 
 # ---------------------------------------------------------------- a review run, end to end
@@ -165,7 +165,7 @@ if edit:
     p = Path("specs") / os.environ["HARNESS_PBI"] / "product.md"
     p.write_text(p.read_text().replace(old, new, 1))
 action = os.environ.get("FAKE_ACTION", "answered")
-extra = {{"to": os.environ.get("FAKE_TO", "ba"), "request": "Draw a user-flow diagram."}} if action == "handoff" or os.environ.get("FAKE_HANDOFF") else {{}}
+extra = {{"to": os.environ.get("FAKE_TO", "requirements"), "request": "Draw a user-flow diagram."}} if action == "handoff" or os.environ.get("FAKE_HANDOFF") else {{}}
 Path(".harness/replies.json").write_text(json.dumps(
     [{{"id": i["id"], "action": action, "body": "The scope section covers this case.", **extra}}
      for i in rv["items"]]))
@@ -176,7 +176,7 @@ print(json.dumps({{"type": "result", "subtype": "success", "num_turns": 2, "tota
 @pytest.fixture
 def pr(env, tmp_path, monkeypatch):  # noqa: F811
     """A PO PR on origin, a fake reviewer agent, and review data on the fake adapter."""
-    assert runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
     for p in env["audit"].glob("*"):  # only_run() then finds the review run
         shutil.rmtree(p)
     fake = tmp_path / "bin" / "claude-reviewer"
@@ -206,12 +206,12 @@ def pr(env, tmp_path, monkeypatch):  # noqa: F811
 
 
 def review_run(env):  # noqa: F811
-    return runner.main(["run", "--role", "po", "--pbi", PBI, "--repo", str(env["repo"]), "--offline",
+    return runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline",
                         "--pr-number", "9"])
 
 
 def test_review_run_answers_every_item(pr):
-    before = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    before = git(pr["origin"], "rev-parse", f"spec/{PBI}/product").strip()
     assert review_run(pr) == 0
     ctx = only_run(pr["audit"])
     assert ctx.stages["finish"]["outcome"] == "replied"
@@ -227,7 +227,7 @@ def test_review_run_answers_every_item(pr):
     assert M("c500", ctx.run_id) in pr_comment[1]
     names = [c[0] for c in calls]
     assert "open_pr" not in names and "link" not in names          # PR description unchanged
-    assert git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip() == before   # nothing to push
+    assert git(pr["origin"], "rev-parse", f"spec/{PBI}/product").strip() == before   # nothing to push
 
     events = [json.loads(x) for x in (Path(ctx.audit_dir) / "events.jsonl").read_text().splitlines()]
     assert [e["item"] for e in events if e["event"] == "review_reply"] == ["t100", "c500"]
@@ -237,7 +237,7 @@ def test_review_run_with_a_change_pushes_before_it_replies(pr, monkeypatch):
     monkeypatch.setenv("FAKE_EDIT", "- Captcha.|- Captcha on the login page.")
     monkeypatch.setenv("FAKE_ACTION", "changed")
     assert review_run(pr) == 0
-    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/product").strip()
     assert "Captcha on the login page" in git(pr["origin"], "show", f"{head}:specs/{PBI}/product.md")
     body = next(c for c in pr["adapter"].calls if c[0] == "reply_thread")[2]
     assert f"(changed, commit {head[:7]})" in body
@@ -284,13 +284,13 @@ def test_respond_reads_role_and_pbi_from_the_branch(env, monkeypatch):  # noqa: 
         return 0
 
     monkeypatch.setattr(runner, "cmd_run", fake_run)
-    monkeypatch.setattr(steps, "lookup_pr", lambda repo, n: {"head": {"ref": f"spec/{PBI}/sa"}, "state": "open"})
+    monkeypatch.setattr(steps, "lookup_pr", lambda repo, n: {"head": {"ref": f"spec/{PBI}/solution"}, "state": "open"})
     assert runner.main(["respond", "--pr", "7", "--repo", str(env["repo"])]) == 0
-    assert (seen["role"], seen["pbi"], seen["task"], seen["pr_number"]) == ("sa", PBI, None, "7")
+    assert (seen["role"], seen["pbi"], seen["task"], seen["pr_number"]) == ("solution", PBI, None, "7")
     monkeypatch.setattr(steps, "lookup_pr",
                         lambda repo, n: {"head": {"ref": f"feature/{PBI}-T-02"}, "state": "open"})
     assert runner.main(["respond", "--pr", "4", "--code", "--repo", str(env["repo"])]) == 0
-    assert (seen["role"], seen["task"]) == ("dev", "T-02")
+    assert (seen["role"], seen["task"]) == ("implement", "T-02")
     monkeypatch.setattr(steps, "lookup_pr", lambda repo, n: {"head": {"ref": "topic/x"}, "state": "open"})
     assert runner.main(["respond", "--pr", "5", "--repo", str(env["repo"])]) == 2
 
@@ -304,10 +304,10 @@ def test_replies_file_is_an_agent_file():
 
 def test_local_command_per_job():
     cfg: dict = {}
-    assert steps.local_command(cfg, steps._job("po", 1)) == "harness run --role po --pbi 1"
-    assert steps.local_command(cfg, steps._job("dev", 1, "T-2")) == "harness run --role dev --pbi 1 --task T-2"
-    assert steps.local_command(cfg, steps._job("ba", 1, pr_number=9)) == "harness respond --pr 9"
-    assert steps.local_command(cfg, steps._job("dev", 1, "T-2", 9)) == "harness respond --pr 9 --code"
+    assert steps.local_command(cfg, steps._job("product", 1)) == "harness run --role product --pbi 1"
+    assert steps.local_command(cfg, steps._job("implement", 1, "T-2")) == "harness run --role implement --pbi 1 --task T-2"
+    assert steps.local_command(cfg, steps._job("requirements", 1, pr_number=9)) == "harness respond --pr 9"
+    assert steps.local_command(cfg, steps._job("implement", 1, "T-2", 9)) == "harness respond --pr 9 --code"
 
 
 @pytest.mark.parametrize("mode, expect_jobs", [("ci", True), ("local", False)])
@@ -318,8 +318,8 @@ def test_route_starts_no_agent_when_runs_are_local(monkeypatch, tmp_path, capsys
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setenv("GITHUB_EVENT_NAME", "issues")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    monkeypatch.setattr(steps, "load_cfg", lambda: {"runner": {"agent_runs": mode}})
-    monkeypatch.setattr(steps, "route_event", lambda *a, **k: [steps._job("po", 7)])
+    monkeypatch.setattr(steps, "load_cfg", lambda: {"runner": {"agent_runs": mode}, "roles": {"product": {}}})
+    monkeypatch.setattr(steps, "route_event", lambda *a, **k: [steps._job("product", 7)])
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     inits: list = []
     monkeypatch.setattr(steps.rs, "init_pbi", lambda cfg, repo, pbi, a=None: inits.append(pbi) or {"outcome": "exists"})
@@ -329,7 +329,7 @@ def test_route_starts_no_agent_when_runs_are_local(monkeypatch, tmp_path, capsys
     matrix = json.loads(out.out.strip().removeprefix("matrix="))
     assert bool(matrix) is expect_jobs
     if not expect_jobs:
-        assert "harness run --role po --pbi 7" in summary.read_text()
+        assert "harness run --role product --pbi 7" in summary.read_text()
 
 
 def test_agent_runs_option_is_checked(env):  # noqa: F811
@@ -347,7 +347,7 @@ def test_answered_reply_names_the_commit_of_a_restamp(pr):
     overrides = pr["repo"] / "harness-overrides.yaml"
     overrides.write_text("harness_version: 9.9.9\n")
     assert review_run(pr) == 0
-    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/product").strip()
     assert "harness_version: 9.9.9" in git(pr["origin"], "show", f"{head}:specs/{PBI}/product.md")
     body = next(c for c in pr["adapter"].calls if c[0] == "reply_thread")[2]
     assert f"(answered, commit {head[:7]})" in body
@@ -381,7 +381,7 @@ def test_review_run_records_the_reviewer_choice(pr):
     pr["adapter"].review["threads"] = [thread(100, "Q1: B", "Done?\n\n" + M("t100", "r0"), "Q1: B")]
     assert review_run(pr) == 0
     ctx = only_run(pr["audit"])
-    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/product").strip()
     front = fm.parse(git(pr["origin"], "show", f"{head}:specs/{PBI}/product.md"))
     assert front["decisions"]["Q1"] == "B (reviewer ann, PR #9)"
     body = next(c for c in pr["adapter"].calls if c[0] == "reply_thread")[2]
@@ -393,7 +393,7 @@ def test_review_run_records_the_reviewer_choice(pr):
 def test_reviewer_choice_of_an_unknown_option_is_ignored(pr):
     pr["adapter"].review["threads"] = [thread(100, "Q1: Z"), thread(300, "Q7: A")]
     assert review_run(pr) == 0
-    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/po").strip()
+    head = git(pr["origin"], "rev-parse", f"spec/{PBI}/product").strip()
     front = fm.parse(git(pr["origin"], "show", f"{head}:specs/{PBI}/product.md"))
     assert front["decisions"]["Q1"] == "A (default)" and "Q7" not in front["decisions"]
 
@@ -408,7 +408,7 @@ def test_stamp_keeps_the_place_of_a_reviewer_choice(tmp_path, cfg):
     p.write_text(fm.dump({"decisions": {"Q-01": "A (default)", "Q2": "A (default)"}}, body))
     chosen = [{"qid": "Q1", "option": "B", "author": "ann", "path": f"specs/{PBI}/product.md"},
               {"qid": "Q2", "option": "C", "author": "ann", "path": None}]   # C is not an option: ignored
-    ops.stamp(cfg, "po", PBI, tmp_path, tmp_path, "HEAD", chosen=chosen, pr=9)
+    ops.stamp(cfg, "product", PBI, tmp_path, tmp_path, "HEAD", chosen=chosen, pr=9)
     decisions = fm.parse(p.read_text())["decisions"]
     assert list(decisions.items()) == [("Q1", "B (reviewer ann, PR #9)"), ("Q2", "A (default)")]
 
@@ -433,7 +433,7 @@ def test_stamp_writes_the_reviewer_choice_into_the_question_text(tmp_path, cfg):
     p = tmp_path / "specs" / PBI / "product.md"
     p.parent.mkdir(parents=True)
     p.write_text(fm.dump({}, (FIXTURES / "product.md").read_text() + q2))
-    ops.stamp(cfg, "po", PBI, tmp_path, tmp_path, "HEAD", pr=9,
+    ops.stamp(cfg, "product", PBI, tmp_path, tmp_path, "HEAD", pr=9,
               chosen=[{"qid": "Q2", "option": "B", "author": "ann", "path": None}])
     _, body = fm.split(p.read_text())
     q = {x.qid: x for x in md.questions(body)}
@@ -453,7 +453,7 @@ def test_stamp_shows_a_choice_of_an_earlier_run(tmp_path, cfg):
     p.parent.mkdir(parents=True)
     p.write_text(fm.dump({"decisions": {"Q2": "B (reviewer ann, PR #9)"}},
                          (FIXTURES / "product.md").read_text() + q2))
-    ops.stamp(cfg, "po", PBI, tmp_path, tmp_path, "HEAD", pr=9, chosen=[])
+    ops.stamp(cfg, "product", PBI, tmp_path, tmp_path, "HEAD", pr=9, chosen=[])
     _, body = fm.split(p.read_text())
     assert "Default used: A\nReviewer action: B (reviewer ann, PR #9)\n" in body
 
@@ -465,8 +465,8 @@ def test_route_does_not_open_a_progress_pr_outside_actions(monkeypatch, tmp_path
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setenv("GITHUB_EVENT_NAME", "issues")
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
-    monkeypatch.setattr(steps, "load_cfg", lambda: {"runner": {"agent_runs": "ci"}})
-    monkeypatch.setattr(steps, "route_event", lambda *a, **k: [steps._job("po", 7)])
+    monkeypatch.setattr(steps, "load_cfg", lambda: {"runner": {"agent_runs": "ci"}, "roles": {"product": {}}})
+    monkeypatch.setattr(steps, "route_event", lambda *a, **k: [steps._job("product", 7)])
 
     def boom(*a, **k):
         raise AssertionError("init_pbi must not run outside GitHub Actions")

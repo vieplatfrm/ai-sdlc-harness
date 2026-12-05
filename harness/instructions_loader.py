@@ -15,8 +15,10 @@ def select(cfg: dict, role: str) -> list[Path]:
     i = cfg.get("instructions") or {}
     files: list[str] = []
 
+    base = hc.role_cfg(cfg, role).get("role", role)   # the agent role: a step id is not a role
+
     def add(rel: str, *roles: str) -> None:
-        if not roles or role in roles or ("dev" in roles and hc.is_code_role(cfg, role)):
+        if not roles or base in roles or ("dev" in roles and hc.is_code_role(cfg, role)):
             files.append(rel)
 
     add(f"language/{i.get('language', 'ste100')}.md")

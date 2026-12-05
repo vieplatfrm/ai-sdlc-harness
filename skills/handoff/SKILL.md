@@ -8,7 +8,7 @@ A reviewer asked an earlier role for work that your role owns. That role passed 
 The harness keeps the requests in `specs/<pbi>/handoffs.md`. Only the harness writes that file.
 
 ## Steps
-1. Read `specs/<pbi>/handoffs.md`. Your rows have your role in `To` and `open` in `Status`.
+1. Read `specs/<pbi>/handoffs.md`. Your rows have your step id in `To` and `open` in `Status`.
 2. For each open row, choose one action:
 
 | Action | When | What you do |

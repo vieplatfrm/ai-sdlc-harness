@@ -325,7 +325,8 @@ def post_replies(step: Step, a, rv: dict, sha: str, handoff_ids: dict | None = N
         item = items[r["id"]]
         if r["id"] in (handoff_ids or {}):
             r = {**r, "handoff_id": handoff_ids[r["id"]]}
-        body = review.reply_body(label, r, item, step.run_id, sha if changed else None)
+        to_label = ((step.cfg.get("roles") or {}).get(r.get("to")) or {}).get("label")
+        body = review.reply_body(label, r, item, step.run_id, sha if changed else None, to_label)
         if item["kind"] == "thread":
             url = a.reply_thread(rv["repo"], step.pr_number, item["reply_to"], body)
         else:
