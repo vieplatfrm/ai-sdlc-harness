@@ -39,6 +39,7 @@ import datetime as dt
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -763,6 +764,28 @@ def cmd_respond(args) -> int:
     return cmd_run(args)
 
 
+def orchestrator_argv(pbi: str) -> list[str]:
+    """`claude` with the harness plugin loaded from this checkout, so the agent is found without an install
+    and its version is the version of the harness that runs (G61)."""
+    return [claude_bin(), "--plugin-dir", str(HARNESS_HOME), "--agent", "sdlc-harness:orchestrator",
+            f"Continue PBI {pbi}. Use the orchestrate skill."]
+
+
+def cmd_orchestrate(args) -> int:
+    """Start the orchestrator agent for a PBI, in an interactive Claude session in the specs repo."""
+    specs_dir = _specs_dir(args)
+    cfg = hc.load_config(specs_dir)
+    errors = hc.check_config(cfg)
+    if errors:
+        raise UsageError("config-check failed: " + "; ".join(errors[:3]))
+    argv = orchestrator_argv(str(args.pbi))
+    if args.dry_run:
+        say(f"(in {specs_dir}) " + " ".join(shlex.quote(a) for a in argv))
+        return EXIT_OK
+    os.chdir(specs_dir)
+    os.execvp(argv[0], argv)
+
+
 def cmd_plan(args) -> int:
     """What to do next for a PBI: the declared workflow, the live state and the progress file (G57)."""
     specs_dir = _specs_dir(args)
@@ -916,6 +939,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--run-id")
     sp.add_argument("--all", action="store_true", help="also runs that did not finish")
     sp.set_defaults(fn=cmd_clean)
+
+    sp = sub.add_parser("orchestrate", help="start the orchestrator agent for a PBI (interactive Claude session)")
+    sp.add_argument("--repo", default=".")
+    sp.add_argument("--pbi", required=True)
+    sp.add_argument("--dry-run", action="store_true", help="print the command, do not start Claude")
+    sp.set_defaults(fn=cmd_orchestrate)
 
     sp = sub.add_parser("plan", help="what to do next for a PBI (workflow, live state, progress file)")
     sp.add_argument("--repo", default=".")
