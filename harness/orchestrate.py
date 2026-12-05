@@ -16,6 +16,9 @@ from pathlib import Path
 from harness import config as hc
 from harness import progress
 
+# A step that is blocked only for a moment: the checks of its merged input still run (G63)
+TRANSIENT = ("CI=pending",)
+
 _ROW = re.compile(r"^\|(.+)\|\s*$")
 
 
@@ -65,7 +68,8 @@ def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd) -> 
     done = all(progress.state_of(r)[0] == "done" for r in rows)
     return {"pbi": str(pbi), "workflow": wf["name"], "done": done, "next": nxt, "waiting": waiting,
             "blocked": [{"step": step_name(cfg, r), "why": progress.state_of(r)[1],
-                         "unknown": progress.state_of(r)[0] == "unknown"} for r in blocked],
+                         "unknown": progress.state_of(r)[0] == "unknown",
+                         "transient": any(t in progress.state_of(r)[1] for t in TRANSIENT)} for r in blocked],
             "drift": drift, "progress_file": "present" if record_text else "missing"}
 
 
@@ -187,6 +191,13 @@ def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond
             if any(b.get("unknown") for b in p["blocked"]) and unknown < unknown_retries:
                 unknown += 1
                 out(f"GitHub did not answer ({unknown}/{unknown_retries}); asking again in {poll}s")
+            elif any(b.get("transient") for b in p["blocked"]):
+                unknown = 0
+                line = "checks still run on a merged file: " + "; ".join(
+                    b["why"] for b in p["blocked"] if b.get("transient"))
+                if line != last_line:
+                    out(line + f" (checking every {poll}s, Ctrl-C stops)")
+                    last_line = line
             else:
                 out("stop: " + _line(p).removeprefix("waiting: "))
                 return {"stop": "blocked", "code": 1}
