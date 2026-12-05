@@ -18,5 +18,10 @@ no_na:
 ## How to test
 1. {{command}}
 
+## Deployment requests
+| ID | Kind | Name | Environments | Purpose |
+|---|---|---|---|---|
+| {{T-01.1}} | {{config}} | {{PAYMENT_URL}} | {{staging, production}} | {{why the app needs it}} |
+
 ## Known limits
 {{Limits, or N/A: <reason>.}}

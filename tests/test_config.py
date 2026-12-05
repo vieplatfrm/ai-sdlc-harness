@@ -139,8 +139,8 @@ def test_review_block_is_defined_once(cfg):
 def test_default_workflow_is_valid_and_ordered(cfg):
     wf = hc.workflow(cfg)
     assert [s["id"] for s in wf["steps"]] == ["product", "requirements", "solution", "plan", "test-spec",
-                                              "implement", "quality"]
-    assert [s["role"] for s in wf["steps"]] == ["po", "ba", "sa", "tl", "qe1", "dev", "qe2"]
+                                              "implement", "quality", "deploy", "demo"]
+    assert [s["role"] for s in wf["steps"]] == ["po", "ba", "sa", "tl", "qe1", "dev", "qe2", "devops", "ba-demo"]
     assert hc.check_workflow(cfg) == []
 
 
@@ -168,7 +168,8 @@ def test_lite_workflow_is_valid_and_has_its_own_steps(cfg):
     lite = hc.resolve({**copy.deepcopy(cfg), "workflow": "lite"})
     assert hc.roles(lite) == ["product", "build"]
     assert hc.role_cfg(lite, "build")["agent"] == "sdlc-harness:pe"
-    assert hc.roles(cfg) == ["product", "requirements", "solution", "plan", "test-spec", "implement", "quality"]
+    assert hc.roles(cfg) == ["product", "requirements", "solution", "plan", "test-spec", "implement", "quality", "deploy",
+                             "demo"]
 
 
 def test_roles_only_pick_the_agent(cfg):

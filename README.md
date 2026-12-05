@@ -150,7 +150,7 @@ ship with the harness:
 
 | Workflow | Steps (id: role) | Use |
 |---|---|---|
-| `sdlc` (default) | product: PO, requirements: BA, solution: SA, plan: TL, test-spec: QE-1, implement: Dev (one run for each task), quality: QE-2 | The full chain with specs, plan, test spec and quality report |
+| `sdlc` (default) | product: PO, requirements: BA, solution: SA, plan: TL, test-spec: QE-1, implement: Dev (one run for each task), quality: QE-2, deploy: DevOps, demo: BA | The full chain with specs, plan, test spec, quality report, deployment and demo |
 | `lite` | product: PO, build: PE | The PO writes the product file. The Product Engineer designs, builds and tests the whole PBI in one code PR (`feature/<pbi>`, notes in `docs/engineering/<pbi>.md`) |
 
 Set `workflow: lite` in `harness-overrides.yaml` to use the small one. The step id names the branch
@@ -160,6 +160,17 @@ output) gets a work tree in the code repo, the commit guard and the dev instruct
 repo. A step that reads the code repo says `reads_code: true`. To add a workflow, add it under `workflows:` in
 `harness-overrides.yaml`. `config-check` checks every workflow: an unknown role, a `needs` that is not an earlier
 step, a step order that breaks an input, and two steps that write one path.
+
+**Deploy and demo (`sdlc`).** After the quality report, the `deploy` step (DevOps Engineer) deploys the merged code with
+`commands.deploy` and `commands.smoke` of the code repo (`harness-overrides.yaml`), and writes `specs/<pbi>/deployment.md`.
+The `implement` step hands deployment needs to it: each dev note has a **Deployment requests** table (`T-03.1`, kind
+`config`, `secret`, `resource` or `migration`, name, environments, purpose). `deploy` must answer every row
+(`done`, `pending-person`, `declined`) and never writes a secret value. Then the `demo` step (BA) walks every REQ on the
+deployed app and writes `specs/<pbi>/demo.md`: a result for each REQ, and findings `F-nn` typed `bug` (names the REQ it
+breaks) or `requirement` (REQ column `new`). Its front matter has `open_findings`. The workflow rule `done_when`
+(`file: demo.md`, `field: open_findings`, `equals: 0`) keeps the PBI open while a finding is open: `harness plan` says
+"rework needed", the watch loop stops, and the issue is not completed. Release 1 stops there: a person adds the
+follow-up tasks. Release 2 will turn the findings into rework rounds (new requirements and tasks, a new deploy and demo).
 
 **Workflow and orchestrator.** The workflow is declared in `harness.yaml`: `workflow: sdlc` names it and
 `workflows.sdlc.steps` lists the steps (`id`, `role`, `needs`). A step starts after the steps it `needs` are merged,

@@ -325,7 +325,8 @@ def workflow(cfg: dict, name: str | None = None) -> dict:
     steps = [{"id": str(s.get("id") or s.get("role")), "role": s.get("role"),
               "needs": [str(n) for n in (s.get("needs") or [])]} for s in wf.get("steps") or []]
     return {"name": name, "description": wf.get("description", ""),
-            "max_parallel": int(wf.get("max_parallel", 1)), "steps": steps}
+            "max_parallel": int(wf.get("max_parallel", 1)), "steps": steps,
+            "done_when": [r for r in wf.get("done_when") or [] if isinstance(r, dict)]}
 
 
 def check_workflow(cfg: dict) -> list[str]:
@@ -349,6 +350,14 @@ def check_workflow(cfg: dict) -> list[str]:
                 errors.append(f"workflows.{name}.max_parallel: must be 1 or more")
         except (TypeError, ValueError):
             errors.append(f"workflows.{name}.max_parallel: must be a number")
+        written = {Path(o.path).name for sid_ in roles(view(cfg, name)) for o in role_outputs(view(cfg, name), sid_)
+                   if o.path}
+        for i, rule in enumerate(wf.get("done_when") or []):
+            where = f"workflows.{name}.done_when[{i}]"
+            if not isinstance(rule, dict) or not {"file", "field", "equals"} <= set(rule):
+                errors.append(f"{where}: needs `file`, `field` and `equals`")
+            elif rule["file"] not in written:
+                errors.append(f"{where}: no step writes '{rule['file']}'")
         ids: list[str] = []
         for st in wf.get("steps") or []:
             sid = str(st.get("id") or "")

@@ -300,3 +300,114 @@ def check_diagrams(ctx: Context) -> list[Finding]:
             elif m.group(1) != source_hash(src):
                 out.append(Finding(v, f"{svg.name} is older than {src.name}. Render it again"))
     return out
+
+
+# ---------------------------------------------------------------- deploy and demo (release 1 of the demo loop)
+
+REQUEST_KINDS = ("config", "secret", "resource", "migration")
+REQUEST_STATUS = ("done", "pending-person", "declined")
+FINDING_KINDS = ("bug", "requirement")
+FINDING_SEVERITY = ("blocker", "major", "minor")
+FINDING_STATUS = ("open", "closed")
+_ROW = re.compile(r"^\|(.+)\|\s*$")
+
+
+def table_rows(body: str, id_re: str) -> list[list[str]]:
+    """The cells of each table row whose first cell matches id_re (the placeholder row is not matched)."""
+    out = []
+    for line in body.splitlines():
+        m = _ROW.match(line.strip())
+        if not m:
+            continue
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", m.group(1))]
+        if cells and re.fullmatch(id_re, cells[0]):
+            out.append(cells)
+    return out
+
+
+def _requests_of_notes(ctx: Context) -> tuple[dict[str, list[str]], list[str]]:
+    """{request id: cells} from the dev notes of every task, read in the code repo (merged code)."""
+    found: dict[str, list[str]] = {}
+    problems: list[str] = []
+    repo = ctx.code_repo
+    notes = sorted((repo / "docs" / "dev-notes").glob(f"{ctx.pbi}-*.md")) if repo and ctx.pbi else []
+    for note in notes:
+        for cells in table_rows(note.read_text(encoding="utf-8"), r"T-\d+\.\d+"):
+            found[cells[0]] = cells
+    return found, problems
+
+
+@validator("deploy_requests")
+def check_deploy_requests(ctx: Context) -> list[Finding]:
+    """dev-notes: each deployment request has a task-scoped id and a known kind.
+    deployment: every request in the dev notes has a row here with a known status."""
+    v = "deploy_requests"
+    out: list[Finding] = []
+    if ctx.template == "dev-notes":
+        for cells in table_rows(ctx.body, r"T-\d+\.\d+"):
+            if len(cells) < 5:
+                out.append(Finding(v, f"{cells[0]}: the row needs 5 cells (ID, Kind, Name, Environments, Purpose)"))
+            elif cells[1] not in REQUEST_KINDS:
+                out.append(Finding(v, f"{cells[0]}: kind '{cells[1]}' is not one of {', '.join(REQUEST_KINDS)}"))
+            if ctx.task and not cells[0].startswith(f"{ctx.task}."):
+                out.append(Finding(v, f"{cells[0]}: the id must start with the task ({ctx.task}.n)"))
+        return out
+    wanted, _ = _requests_of_notes(ctx)
+    have = {c[0]: c for c in table_rows(ctx.body, r"T-\d+\.\d+")}
+    for rid in sorted(set(wanted) - set(have)):
+        out.append(Finding(v, f"{rid} ({wanted[rid][1] if len(wanted[rid]) > 1 else '?'} "
+                              f"{wanted[rid][2] if len(wanted[rid]) > 2 else ''}) is in the dev notes and has no row in Deployment requests"))
+    for rid, cells in have.items():
+        if len(cells) < 5 or cells[3] not in REQUEST_STATUS:
+            out.append(Finding(v, f"{rid}: status must be one of {', '.join(REQUEST_STATUS)}"))
+        elif not cells[4]:
+            out.append(Finding(v, f"{rid}: evidence is empty"))
+    return out
+
+
+@validator("findings")
+def check_findings(ctx: Context) -> list[Finding]:
+    """demo-report: findings are typed, tied to a REQ, and `open_findings` and the verdict agree with them."""
+    v = "findings"
+    out: list[Finding] = []
+    rows = table_rows(ctx.body, r"F-\d+")
+    front = ctx.front or {}
+    reqs = set(md.defined_ids(ctx.sibling("requirements.md") or "", "REQ"))
+    open_n = 0
+    for cells in rows:
+        fid = cells[0]
+        if len(cells) < 6:
+            out.append(Finding(v, f"{fid}: the row needs 6 cells (ID, Kind, REQ, Severity, Description, Status)"))
+            continue
+        _, kind, req, sev, desc, status = cells[:6]
+        if kind not in FINDING_KINDS:
+            out.append(Finding(v, f"{fid}: kind '{kind}' is not one of {', '.join(FINDING_KINDS)}"))
+        if sev not in FINDING_SEVERITY:
+            out.append(Finding(v, f"{fid}: severity '{sev}' is not one of {', '.join(FINDING_SEVERITY)}"))
+        if status not in FINDING_STATUS:
+            out.append(Finding(v, f"{fid}: status '{status}' is not one of {', '.join(FINDING_STATUS)}"))
+        if not desc:
+            out.append(Finding(v, f"{fid}: description is empty"))
+        # a bug names the REQ it breaks; a missing requirement may say `new`
+        if req.lower() != "new" and reqs and req not in reqs:
+            out.append(Finding(v, f"{fid}: {req} is not a REQ of requirements.md (use `new` for a missing requirement)"))
+        if req.lower() == "new" and kind == "bug":
+            out.append(Finding(v, f"{fid}: a bug names the REQ it breaks"))
+        open_n += status == "open"
+    declared = front.get("open_findings")
+    if not isinstance(declared, int) or isinstance(declared, bool):
+        out.append(Finding(v, "front matter needs `open_findings: <number of open findings>`", line=1))
+    elif declared != open_n:
+        out.append(Finding(v, f"open_findings is {declared}, the Findings table has {open_n} open"))
+    verdict = ""
+    for sec in md.sections(ctx.body, level=2):
+        if _norm(sec.title) == "verdict":
+            first = sec.content()[0].text.strip() if sec.content() else ""
+            verdict = (first.split() or [""])[0].upper().strip("*`_.")
+    if verdict and verdict not in ("ACCEPTED", "REWORK"):
+        out.append(Finding(v, "Verdict must be ACCEPTED or REWORK"))
+    elif verdict == "ACCEPTED" and open_n:
+        out.append(Finding(v, f"Verdict is ACCEPTED but {open_n} finding(s) are open"))
+    elif verdict == "REWORK" and not open_n:
+        out.append(Finding(v, "Verdict is REWORK but no finding is open"))
+    return out

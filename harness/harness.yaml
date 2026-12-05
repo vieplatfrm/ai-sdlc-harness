@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.11.0
+harness_version: 1.12.0
 template_version: 1.1.0
 
 pbi:
@@ -82,6 +82,10 @@ workflows:
   sdlc:
     description: Product to quality report. A person merges each PR (see review.human_merge).
     max_parallel: 1                  # steps that may be in review at the same time (dev tasks run one by one)
+    done_when:                       # the PBI is done only when every step is merged AND these hold
+      - file: demo.md
+        field: open_findings         # front matter field of the merged file
+        equals: 0                    # open findings need rework: bugs and missing requirements
     steps:
       - id: product
         role: po
@@ -224,6 +228,7 @@ workflows:
             validators:
               - template
               - trace
+              - deploy_requests
 
       - id: quality
         role: qe2
@@ -242,6 +247,45 @@ workflows:
               - ste
               - budget
               - trace
+
+      - id: deploy
+        role: devops
+        reads_code: true
+        needs:
+          - quality
+        commands:                    # commands.<name> of the code repo, given to the agent
+          - deploy
+          - smoke
+        inputs:
+          - quality-report.md          # merged after every task PR, so the dev notes are on the code default branch
+        outputs:
+          - path: specs/{pbi}/deployment.md
+            template: deployment
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - deploy_requests        # every request of the dev notes has a row here
+
+      - id: demo
+        role: ba-demo
+        needs:
+          - deploy
+        inputs:
+          - requirements.md
+          - deployment.md
+          - quality-report.md
+        outputs:
+          - path: specs/{pbi}/demo.md
+            template: demo-report
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - trace                  # a result for every REQ
+              - findings               # typed findings; open_findings matches the table
 
   lite:
     description: Two steps. The PO writes the product file. The PE designs, builds and tests it in one code PR.
@@ -328,6 +372,18 @@ roles:
     agent: sdlc-harness:qe2
     model: standard
 
+  devops:
+    label: DevOps
+    title: DevOps Engineer
+    agent: sdlc-harness:devops
+    model: standard
+
+  ba-demo:
+    label: BA demo
+    title: Business Analyst (demo)
+    agent: sdlc-harness:ba-demo
+    model: standard
+
   pe:
     label: PE
     title: Product Engineer
@@ -346,6 +402,10 @@ trace:
       must_reference:
         - REQ
     quality-report:
+      covers_all_of:
+        id: REQ
+        defined_in: requirements.md
+    demo-report:
       covers_all_of:
         id: REQ
         defined_in: requirements.md
@@ -436,6 +496,8 @@ instructions:
 # Commands for the code validators (lint, tests) and the PostToolUse formatter.
 # The code repo sets these in harness-overrides.yaml.
 commands:
+  deploy: []                         # the code repo sets these: what puts the merged code on the environment
+  smoke: []                          # and what proves it runs (the DevOps step runs both)
   lint:
     - dotnet format --verify-no-changes
     - npx eslint .

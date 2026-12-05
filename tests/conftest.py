@@ -25,6 +25,8 @@ ROLE_FILES = {
     "plan": ["plan.md"],
     "test-spec": ["test-spec.md"],
     "quality": ["quality-report.md"],
+    "deploy": ["deployment.md"],
+    "demo": ["demo.md"],
 }
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.invalid",

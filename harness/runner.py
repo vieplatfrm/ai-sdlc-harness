@@ -805,7 +805,9 @@ def cmd_orchestrate(args) -> int:
         status_args = argparse.Namespace(pbi=pbi, repo=str(specs_dir), offline=False, code_dir=None)
         rows = pbi_status(status_args)
         record = gitutil.show(specs_dir, specs_ref(cfg, specs_dir, False), progress.path(pbi))
-        result = orchestrate.plan(cfg, pbi, rows, record, _run_cmd)
+        ref = specs_ref(cfg, specs_dir, False)
+        result = orchestrate.plan(cfg, pbi, rows, record, _run_cmd,
+                                  read_spec=lambda n: gitutil.show(specs_dir, ref, hc.spec_path(pbi, n)))
         for entry in result["next"]:
             entry["pbi"] = pbi
         return result
@@ -851,7 +853,9 @@ def cmd_plan(args) -> int:
     cfg = hc.load_config(specs_dir)
     rows = pbi_status(args)
     record = gitutil.show(specs_dir, specs_ref(cfg, specs_dir, args.offline), progress.path(args.pbi))
-    result = orchestrate.plan(cfg, args.pbi, rows, record, _run_cmd)
+    ref = specs_ref(cfg, specs_dir, args.offline)
+    result = orchestrate.plan(cfg, args.pbi, rows, record, _run_cmd,
+                              read_spec=lambda n: gitutil.show(specs_dir, ref, hc.spec_path(args.pbi, n)))
     say(json.dumps(result, indent=2) if args.json else orchestrate.render(result))
     return EXIT_OK if result["next"] or result["done"] else EXIT_STOP
 
@@ -888,6 +892,11 @@ def cmd_complete(args) -> int:
     if open_rows:
         names = ", ".join(orchestrate.step_name(cfg, r) for r in open_rows[:5])
         raise UsageError(f"PBI {args.pbi} is not done: {names}")
+    ref = specs_ref(cfg, specs_dir, False)
+    todo = orchestrate.rework(cfg, args.pbi, lambda n: gitutil.show(specs_dir, ref, hc.spec_path(args.pbi, n)))
+    if todo:
+        raise UsageError(f"PBI {args.pbi} is not done: {todo[0]['file']} has {todo[0]['field']} = {todo[0]['value']}, "
+                         f"need {todo[0]['wanted']}")
     result = rs.complete_pbi(cfg, str(args.pbi))
     say(f"PBI {args.pbi}: status Done; labels off the issue: {', '.join(result['labels_removed'])}")
     return EXIT_OK

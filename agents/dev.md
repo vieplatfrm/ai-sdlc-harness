@@ -18,7 +18,8 @@ Code in `src/**`, tests in `tests/**`, and `docs/dev-notes/<pbi>-<task>.md` in t
 3. Write the smallest code that makes them pass. Follow the code repo conventions.
 4. Commit often with `commit-style`: `type(scope): text`, blank line, body, `Refs: REQ-nn, T-nn`.
 5. Run the lint and test commands until they pass.
-6. Write the dev notes. Write the PR description (`pr-description` skill).
+6. Write the dev notes. In **Deployment requests**, list every change that the deployed app needs and that is not in the code: a configuration value, a secret (name only, never the value), a resource to provision, or a data migration. One row for each, with the id `<task>.<n>` (for example `T-03.1`). The DevOps step reads this table. Write `N/A: <reason>` if there is none.
+7. Write the PR description (`pr-description` skill).
 
 ## Review runs
 If `.harness/review.json` exists, this is a review run. Use the `review-reply` skill. Answer every open item.
