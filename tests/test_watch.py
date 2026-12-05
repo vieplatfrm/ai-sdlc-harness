@@ -94,6 +94,24 @@ def test_github_recovering_goes_on():
     assert sim.go()["stop"] == "done"
 
 
+def test_checks_still_running_on_a_merged_file_are_waited_for():
+    """G63: BA merged, CI of requirements.md was still pending, SA looked blocked and the loop stopped."""
+    pending = plan(blocked=[("E3 requirements.md CI=pending on d3ca279c", False)])
+    pending["blocked"][0]["transient"] = True
+    sim = Sim([pending, pending, plan(nxt=["solution"]), plan(done=True)])
+    assert sim.go()["stop"] == "done"
+    assert sim.runs == [("run", "solution", None)]
+    assert sim.sleeps == [7, 7] and sum("checks still run" in ln for ln in sim.lines) == 1
+
+
+def test_plan_marks_a_pending_check_as_transient(cfg):
+    rows = [{"role": "product", "task": None, "artifact": "x", "status": "-", "pr": "#4 merged", "gate": "done", "code": False},
+            {"role": "requirements", "task": None, "artifact": "x", "status": "-", "pr": "-",
+             "gate": "NOT READY: E3 product.md CI=pending on d3ca279c", "code": False}]
+    p = orch.plan(cfg, "2", rows, None, lambda *_: "")
+    assert p["blocked"][0]["transient"] is True and p["blocked"][0]["unknown"] is False
+
+
 def test_a_blocked_step_with_nothing_in_review_stops():
     sim = Sim([plan(blocked=[("waits for product.md", False)])])
     assert sim.go() == {"stop": "blocked", "code": 1}
