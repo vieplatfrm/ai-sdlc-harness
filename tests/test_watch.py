@@ -175,3 +175,67 @@ def test_orchestrator_block_is_checked(cfg):
     for bad in ({"poll_seconds": 0}, {"unknown_retries": -1}, {"respond_to_comments": "yes"}):
         broken = {**cfg, "orchestrator": bad}
         assert any(next(iter(bad)) in e for e in hc.check_config(broken)), bad
+
+
+# ---------------------------------------------------------------- done_when: the demo can send the PBI back
+
+def rows_done(cfg):
+    return [{"role": r, "task": None, "artifact": "x", "status": "-", "pr": "#1 merged", "gate": "done", "code": False}
+            for r in hc.roles(cfg)]
+
+
+def demo_text(open_findings):
+    return f"---\nartifact: demo\nopen_findings: {open_findings}\n---\n# Demo\n"
+
+
+def test_a_pbi_with_open_demo_findings_is_not_done(cfg):
+    read = lambda name: demo_text(2) if name == "demo.md" else None   # noqa: E731
+    p = orch.plan(cfg, "2", rows_done(cfg), "x", lambda *_: "", read_spec=read)
+    assert p["done"] is False
+    assert p["rework"] == [{"file": "demo.md", "field": "open_findings", "value": 2, "wanted": 0}]
+    assert "rework needed: demo.md has open_findings = 2" in orch.render(p)
+
+
+def test_a_pbi_with_a_clean_demo_is_done(cfg):
+    p = orch.plan(cfg, "2", rows_done(cfg), "x", lambda *_: "", read_spec=lambda n: demo_text(0))
+    assert p["done"] is True and p["rework"] == []
+
+
+def test_a_missing_front_matter_field_is_rework(cfg):
+    p = orch.plan(cfg, "2", rows_done(cfg), "x", lambda *_: "", read_spec=lambda n: "# no front matter\n")
+    assert p["done"] is False and p["rework"][0]["value"] is None
+
+
+def test_the_loop_stops_on_rework_and_does_not_complete_the_issue():
+    calls = []
+    rework = plan()
+    rework["rework"] = [{"file": "demo.md", "field": "open_findings", "value": 2, "wanted": 0}]
+    sim = Sim([rework])
+    assert sim.go(complete=lambda: calls.append(1)) == {"stop": "rework", "code": 1}
+    assert calls == [] and any("demo.md has open_findings = 2" in ln for ln in sim.lines)
+
+
+def test_done_when_is_checked_by_config_check(cfg):
+    import copy
+    bad = copy.deepcopy(cfg)
+    bad["workflows"]["sdlc"]["done_when"] = [{"file": "nope.md", "field": "x", "equals": 0}, {"file": "demo.md"}]
+    errors = hc.check_config(bad)
+    assert any("no step writes 'nope.md'" in e for e in errors) and any("needs `file`, `field` and `equals`" in e for e in errors)
+
+
+def test_the_devops_agent_gets_the_deploy_commands_in_its_context(cfg):
+    import copy
+    from harness import instructions_loader as il
+    cfg = copy.deepcopy(cfg)
+    cfg["commands"]["deploy"] = ["docker compose up -d"]
+    text = il.build_context(cfg, "deploy", pbi="2")
+    assert "## Commands you run" in text and "deploy: docker compose up -d" in text
+    assert "smoke: none configured" in text
+    assert "## Commands you run" not in il.build_context(cfg, "plan", pbi="2")
+
+
+def test_every_role_of_the_default_workflow_has_an_agent_file(cfg):
+    from harness import runner
+    for sid in hc.roles(cfg):
+        name = hc.role_cfg(cfg, sid)["agent"].split(":", 1)[1]
+        assert (runner.HARNESS_HOME / "agents" / f"{name}.md").is_file(), sid

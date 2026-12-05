@@ -88,6 +88,13 @@ def build_context(cfg: dict, role: str, pbi=None, task=None) -> str:
                  "- If your prompt names open handoffs, answer each in `.harness/handoff-answers.json` "
                  "(`handoff` skill). Never write `handoffs.md`: the harness writes it\n"
                  "- Never stop to ask. Write an Open Question with options and a default, then continue (P3).")
+    named = hc.role_cfg(cfg, role).get("commands") or []
+    if named:
+        cmds = cfg.get("commands") or {}
+        lines = [f"- {n}: " + (" ; ".join(cmds.get(n) or []) or "none configured (say so in your report; do not invent one)")
+                 for n in named]
+        parts.append("## Commands you run\nRun these as given, in the code repo. They come from the code repo configuration.\n"
+                     + "\n".join(lines))
     for p in select(cfg, role):
         parts.append(f"## Instruction: {p.relative_to(INSTR).with_suffix('')}\n"
                      + rule_part(p.read_text(encoding="utf-8")))

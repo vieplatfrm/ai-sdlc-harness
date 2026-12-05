@@ -260,3 +260,85 @@ def test_commit_size_does_not_count_lock_files(cfg):
     assert numstat_size(numstat, cfg) == (22, 2)
     assert numstat_size(numstat, None) == (602, 3)
     assert numstat_size("3\t0\tvendor/yarn.lock\n", cfg) == (0, 0)
+
+
+# ---------------------------------------------------------------- deploy and demo steps
+
+def _front(text, **kw):
+    """The fixtures have no front matter (the harness stamps it): add the keys that the checks read."""
+    body = "\n".join(f"{k}: {v}" for k, v in kw.items())
+    return f"---\n{body}\n---\n" + text
+
+
+def test_demo_report_findings_agree_with_the_front_matter(tmp_path, cfg):
+    shutil.copyfile(FIXTURES / "requirements.md", tmp_path / "requirements.md")
+    text = (FIXTURES / "demo.md").read_text()
+    assert errors(v.run(["findings"], ctx_for(cfg, _front(text, open_findings=2), "demo-report", tmp_path, "demo.md"))) == []
+    found = errors(v.run(["findings"], ctx_for(cfg, _front(text, open_findings=1), "demo-report", tmp_path, "demo.md")))
+    assert any("open_findings is 1, the Findings table has 2 open" in f for f in found)
+    found = errors(v.run(["findings"], ctx_for(cfg, text, "demo-report", tmp_path, "demo.md")))
+    assert any("open_findings" in f for f in found)
+
+
+def test_demo_findings_are_typed_and_tied_to_a_req(tmp_path, cfg):
+    shutil.copyfile(FIXTURES / "requirements.md", tmp_path / "requirements.md")
+    text = (FIXTURES / "demo.md").read_text()
+    bad = text.replace("| bug | REQ-03 |", "| defect | REQ-09 |").replace("| major |", "| huge |")
+    found = errors(v.run(["findings"], ctx_for(cfg, _front(bad, open_findings=2), "demo-report", tmp_path, "demo.md")))
+    assert any("kind 'defect'" in f for f in found) and any("REQ-09 is not a REQ" in f for f in found)
+    assert any("severity 'huge'" in f for f in found)
+    bug_new = text.replace("| bug | REQ-03 |", "| bug | new |")
+    found = errors(v.run(["findings"], ctx_for(cfg, _front(bug_new, open_findings=2), "demo-report", tmp_path, "demo.md")))
+    assert any("a bug names the REQ it breaks" in f for f in found)
+
+
+def test_demo_verdict_must_match_the_open_findings(tmp_path, cfg):
+    shutil.copyfile(FIXTURES / "requirements.md", tmp_path / "requirements.md")
+    text = (FIXTURES / "demo.md").read_text().replace("## Verdict\nREWORK", "## Verdict\nACCEPTED")
+    found = errors(v.run(["findings"], ctx_for(cfg, _front(text, open_findings=2), "demo-report", tmp_path, "demo.md")))
+    assert any("ACCEPTED but 2 finding(s) are open" in f for f in found)
+    closed = (FIXTURES / "demo.md").read_text().replace("| open |", "| closed |")
+    found = errors(v.run(["findings"], ctx_for(cfg, _front(closed, open_findings=0), "demo-report", tmp_path, "demo.md")))
+    assert any("REWORK but no finding is open" in f for f in found)
+
+
+def test_demo_report_must_cover_every_req(tmp_path, cfg):
+    shutil.copyfile(FIXTURES / "requirements.md", tmp_path / "requirements.md")
+    text = (FIXTURES / "demo.md").read_text().replace("| REQ-02 | Support resets the lock | pass | The reset button opened the account. |\n", "")
+    found = errors(v.run(["trace"], ctx_for(cfg, text, "demo-report", tmp_path, "demo.md")))
+    assert any("no verdict for REQ-02" in f for f in found)
+
+
+def _code_repo_with_notes(tmp_path, rows):
+    notes = tmp_path / "code" / "docs" / "dev-notes"
+    notes.mkdir(parents=True)
+    table = "## Deployment requests\n| ID | Kind | Name | Environments | Purpose |\n|---|---|---|---|---|\n" + rows
+    (notes / f"{PBI}-T-01.md").write_text(table + "\n")
+    return tmp_path / "code"
+
+
+def test_every_deployment_request_of_the_dev_notes_needs_a_row_in_deployment(tmp_path, cfg):
+    code = _code_repo_with_notes(tmp_path, "| T-01.1 | config | LOCK_THRESHOLD | staging | limit |\n"
+                                           "| T-01.2 | secret | SMTP_PASSWORD | staging | mail |\n")
+    ctx = ctx_for(cfg, (FIXTURES / "deployment.md").read_text(), "deployment")
+    ctx.code_repo = code
+    found = errors(v.run(["deploy_requests"], ctx))
+    assert found == ["[error] deploy_requests: T-01.2 (secret SMTP_PASSWORD) is in the dev notes and has no row in Deployment requests"]
+
+
+def test_a_deployment_request_has_a_known_status_and_evidence(tmp_path, cfg):
+    code = _code_repo_with_notes(tmp_path, "| T-01.1 | config | LOCK_THRESHOLD | staging | limit |\n")
+    text = (FIXTURES / "deployment.md").read_text().replace("| done |", "| maybe |")
+    ctx = ctx_for(cfg, text, "deployment")
+    ctx.code_repo = code
+    assert any("status must be one of done, pending-person, declined" in f
+               for f in errors(v.run(["deploy_requests"], ctx)))
+
+
+def test_dev_notes_requests_have_a_task_id_and_a_kind(cfg):
+    notes = ("## Deployment requests\n| ID | Kind | Name | Environments | Purpose |\n|---|---|---|---|---|\n"
+             "| T-02.1 | feature | X | staging | y |\n")
+    ctx = ctx_for(cfg, notes, "dev-notes")
+    ctx.task = "T-01"
+    found = errors(v.run(["deploy_requests"], ctx))
+    assert any("kind 'feature'" in f for f in found) and any("must start with the task (T-01.n)" in f for f in found)

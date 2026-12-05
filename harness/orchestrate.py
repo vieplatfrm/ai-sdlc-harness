@@ -40,7 +40,26 @@ def step_name(cfg: dict, row: dict) -> str:
     return label + (f" {row['task']}" if row.get("task") else "")
 
 
-def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd) -> dict:
+def rework(cfg: dict, pbi, read_spec) -> list[dict]:
+    """The `done_when` rules of the workflow that do not hold: {file, field, value, wanted}.
+    read_spec(name) gives the text of a merged spec file of the PBI, or None."""
+    from harness import frontmatter as fm
+    out = []
+    for rule in hc.workflow(cfg)["done_when"]:
+        text = read_spec(rule["file"])
+        if text is None:
+            continue  # the step that writes it is not merged: the plan says so
+        try:
+            front, _ = fm.split(text)
+        except fm.FrontMatterError:
+            front = None
+        value = (front or {}).get(rule["field"])
+        if value != rule["equals"]:
+            out.append({"file": rule["file"], "field": rule["field"], "value": value, "wanted": rule["equals"]})
+    return out
+
+
+def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd, read_spec=None) -> dict:
     wf = hc.workflow(cfg)
     in_review = [r for r in rows if progress.state_of(r)[0] == "in review"]
     ready = [r for r in rows if progress.state_of(r)[0] == "ready"]
@@ -65,8 +84,10 @@ def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd) -> 
         elif record and name in record and record[name] == "in review" and live == "done":
             drift.append({"step": name, "recorded": "in review", "live": "done"})
     blocked = [r for r in rows if progress.state_of(r)[0] in ("waiting", "unknown")]
-    done = all(progress.state_of(r)[0] == "done" for r in rows)
-    return {"pbi": str(pbi), "workflow": wf["name"], "done": done, "next": nxt, "waiting": waiting,
+    steps_done = all(progress.state_of(r)[0] == "done" for r in rows)
+    todo = rework(cfg, pbi, read_spec) if (steps_done and read_spec) else []
+    done = steps_done and not todo
+    return {"pbi": str(pbi), "workflow": wf["name"], "done": done, "rework": todo, "next": nxt, "waiting": waiting,
             "blocked": [{"step": step_name(cfg, r), "why": progress.state_of(r)[1],
                          "unknown": progress.state_of(r)[0] == "unknown",
                          "transient": any(t in progress.state_of(r)[1] for t in TRANSIENT)} for r in blocked],
@@ -77,6 +98,9 @@ def render(p: dict) -> str:
     lines = [f"PBI {p['pbi']}, workflow {p['workflow']}"]
     if p["done"]:
         lines.append("All steps are done.")
+    for r in p.get("rework", []):
+        lines.append(f"rework needed: {r['file']} has {r['field']} = {r['value']}, the PBI needs {r['wanted']}. "
+                     "Log the follow-up tasks (bugs and new requirements) in the specs, then run the steps again.")
     if p["progress_file"] == "missing":
         lines.append(f"The progress file is missing. Run: harness init --pbi {p['pbi']}")
     for d in p["drift"]:
@@ -85,7 +109,7 @@ def render(p: dict) -> str:
         lines.append(f"waiting for a person: {w['step']} {w['pr']}: {w['what']}")
     for n in p["next"]:
         lines.append(f"next: {n['command']}")
-    if not p["next"] and not p["waiting"] and not p["done"]:
+    if not p["next"] and not p["waiting"] and not p["done"] and not p.get("rework"):
         why = "; ".join(f"{b['step']}: {b['why']}" for b in p["blocked"][:4])
         lines.append("Nothing can run now." + (f" {why}" if why else ""))
     return "\n".join(lines)
@@ -150,6 +174,11 @@ def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond
             out(f"warning: progress file not created: {exc}")
     while True:
         p = get_plan()
+        if p.get("rework") and not p["next"] and not p["waiting"]:
+            r = p["rework"][0]
+            out(f"stop: every step is merged, but {r['file']} has {r['field']} = {r['value']} (need {r['wanted']}). "
+                "The demo found bugs or missing requirements. Add the follow-up tasks, then run this command again.")
+            return {"stop": "rework", "code": 1}
         if p["done"]:
             out(f"PBI {p['pbi']}: all steps are done.")
             if complete:
