@@ -5,6 +5,7 @@ the board shows the state, it does not control the flow.
 """
 from __future__ import annotations
 
+from harness import projectissue
 from harness.adapters import PbiAdapter
 from harness.gates.github_client import GitHub, GitHubError
 
@@ -81,6 +82,7 @@ class GitHubAdapter(PbiAdapter):
         if self.gh is None:
             raise RuntimeError("no GitHub token (GITHUB_TOKEN, GH_TOKEN or `gh auth token`)")
         self._project = None
+        self._project_no = None
 
     @property
     def issue_repo(self) -> str:
@@ -89,11 +91,12 @@ class GitHubAdapter(PbiAdapter):
     def _no(self, item_id):
         """The issue number. The pseudo PBI `_project` is the issue of the project (`project.issue`)."""
         if str(item_id) == "_project":
-            n = (self.cfg.get("project") or {}).get("issue")
-            if not n:
-                raise RuntimeError("the project workflow needs `project.issue: <issue number>` in "
-                                   "harness-overrides.yaml: the issue that describes the project")
-            return n
+            if self._project_no is None:
+                self._project_no = projectissue.number(self.cfg, self.gh)
+            if not self._project_no:
+                raise RuntimeError("no project issue. Run `harness project init \"<mission>\"` "
+                                   "(or set `project.issue` in harness-overrides.yaml)")
+            return self._project_no
         return item_id
 
     # ------------------------------------------------------------ contract

@@ -174,8 +174,11 @@ two steps on the pseudo PBI `_project` (files in `specs/_project/`): `brief` (PO
 quality targets and a table of PBIs (`P-nn`, title, summary, priority, depends on); `architecture` (SA) needs the merged
 brief and writes `architecture.md` with the context, containers, **deployment model** (environments, hosting, how to
 deploy, configuration, secrets, provisioning, what a deployment request looks like) and the decisions, plus ADRs. Start it
-with `harness orchestrate --project` (the same watch loop). It reads the project issue: set `project.issue: <number>` in
-`harness-overrides.yaml` and add the `ready` label to that issue. When the brief is merged, the loop opens one issue for each
+with **`harness project init "<mission>"`**: it opens the project issue from your mission (labelled `ready`, with a hidden
+marker that the harness finds again, so no configuration is needed) and runs the project workflow in the watch loop. Options:
+`--file FILE` (or `-` for stdin) for a longer mission, `--no-run` to only open the issue, `--dry-run` to print it. Run it
+again to continue the same project (no second issue). `harness orchestrate --project` runs the loop without opening an issue;
+`project.issue` in `harness-overrides.yaml` still wins when it is set. When the brief is merged, the loop opens one issue for each
 PBI row, without the `ready` label (a hidden marker makes a rerun safe); a person starts each PBI with `ready`. In the
 `sdlc` workflow, `solution` and `deploy` list `project:architecture.md` as an input, so no PBI reaches `solution` before the
 architecture is merged, and the SA of a PBI records only what differs from it. A project issue is completed like a PBI.

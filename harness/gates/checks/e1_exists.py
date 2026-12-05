@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from harness import config as hc
-from harness import gitutil
+from harness import gitutil, projectissue
 from harness.gates.context import FAIL, PASS, SKIPPED, CheckResult, GateContext
 
 ID, NAME = "E1", "inputs exist"
@@ -21,10 +21,9 @@ def run(ctx: GateContext) -> CheckResult:
         gh = (ctx.cfg.get("pbi") or {}).get("github") or {}
         number = ctx.pbi
         if str(ctx.pbi) == hc.PROJECT:   # the project workflow reads the project issue
-            number = (ctx.cfg.get("project") or {}).get("issue")
+            number = projectissue.number(ctx.cfg, ctx.github)
             if not number:
-                return CheckResult(ID, NAME, FAIL, "set `project.issue` (the issue number of the project) "
-                                                   "in harness-overrides.yaml")
+                return CheckResult(ID, NAME, FAIL, "no project issue: run `harness project init \"<mission>\"`")
         issue = ctx.github.get_issue(gh.get("issue_repo"), number)
         if issue is None:
             return CheckResult(ID, NAME, FAIL, f"PBI #{number} not found in {gh.get('issue_repo')}")
