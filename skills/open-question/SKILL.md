@@ -16,6 +16,7 @@ Why it matters: Affects security and support load.
 | B. Add captcha after 3 tries | Fewer locks | New component |
 
 Default used: A
+Why the default: Simple, and the support load is small at this size.
 Reviewer action: choose A or B
 ```
 
@@ -24,5 +25,6 @@ Rules:
 - 2 or more options, as `A.`, `B.`, ... in the first column. One line "Default used: <letter>".
 - Write the rest of the artifact as if the reviewer chose the default.
 - The harness writes `decisions` with `Qn: <letter> (default)` in the front matter. The reviewer edits it to choose another option.
+- `Why the default: <one line>` says why the default is the better choice. The project brief requires it. Use it in every artifact when the choice is not obvious: the reviewer then sees your reason.
 - Copy every question into "Decisions for you" in the PR description.
 - Solution Architect: use the MADR "considered options" style, so the question can become an ADR.

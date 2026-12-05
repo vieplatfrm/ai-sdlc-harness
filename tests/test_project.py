@@ -220,3 +220,56 @@ def test_the_entry_gate_reads_the_project_issue(cfg):
     assert missing.status == "FAIL" and "project.issue" in missing.detail
     with_issue = ctx({"issue": 3})
     assert e1_exists.run(with_issue).status == "PASS" and with_issue.github.asked == [3]
+
+
+# ---------------------------------------------------------------- the mission is clarified through questions (G67)
+
+def question(n: int, why: bool = True) -> str:
+    return (f"### Q{n}. What counts as success?\nWhy it matters: It sets the goal.\n\n"
+            "| Option | Result | Cost |\n|---|---|---|\n| A. 1000 orders | clear | slow |\n| B. 2000 orders | bold | risky |\n\n"
+            "Default used: A\n" + ("Why the default: It fits one quarter of work.\n" if why else "") + "Reviewer action: choose A or B\n\n")
+
+
+def brief(questions: str, goals: str = "G-01: 1000 orders a month (Q1) (Q2) (Q3).") -> str:
+    return (f"## Goals\n- {goals}\n\n## Scope\nIn scope: web shop (Q2).\n\n## Quality targets\n| Q | T |\n|---|---|\n| Availability | 99.5% (Q3) |\n\n"
+            f"## PBIs\n| ID | Title | Summary | Priority | Depends on |\n|---|---|---|---|---|\n| P-01 | Catalog | Browse. | high | none |\n\n"
+            f"## Open questions\n{questions}")
+
+
+def front(body: str) -> str:
+    return "---\ndecisions:\n  Q1: A (default)\n  Q2: A (default)\n  Q3: A (default)\n---\n" + body
+
+
+def test_a_brief_with_three_explained_questions_that_are_used_passes(cfg):
+    text = front(brief(question(1) + question(2) + question(3)))
+    assert errors(v.run(["brief_questions"], ctx_for(cfg, text, "project-brief"))) == []
+
+
+def test_a_brief_needs_at_least_three_questions(cfg):
+    text = front(brief(question(1) + question(2), goals="G-01: x (Q1) (Q2)."))
+    found = errors(v.run(["brief_questions"], ctx_for(cfg, text, "project-brief")))
+    assert any("2 open question(s). A brief needs 3 or more" in f for f in found)
+    lenient = {**cfg, "project": {"min_questions": 2}}
+    assert errors(v.run(["brief_questions"], ctx_for(lenient, text, "project-brief"))) == []
+
+
+def test_every_default_needs_a_reason(cfg):
+    text = front(brief(question(1) + question(2, why=False) + question(3)))
+    found = errors(v.run(["brief_questions"], ctx_for(cfg, text, "project-brief")))
+    assert found == ["[error] brief_questions: L" + found[0].split("L", 1)[1]] and "Q2 has no 'Why the default" in found[0]
+
+
+def test_a_question_that_no_goal_scope_or_target_uses_is_flagged(cfg):
+    text = front(brief(question(1) + question(2) + question(3), goals="G-01: 1000 orders a month (Q1)."))
+    text = text.replace("In scope: web shop (Q2).", "In scope: web shop.").replace("99.5% (Q3)", "99.5%")
+    found = errors(v.run(["brief_questions"], ctx_for(cfg, text, "project-brief")))
+    assert any("Q2 is not used" in f for f in found) and any("Q3 is not used" in f for f in found)
+    assert not any("Q1 is not used" in f for f in found)
+
+
+def test_the_template_and_the_agent_ask_for_the_mission_and_the_reasons():
+    root = runner.HARNESS_ROOT if hasattr(runner, "HARNESS_ROOT") else runner.HARNESS_HOME
+    template = (root / "harness" / "templates" / "project-brief.md").read_text()
+    assert "## Mission" in template and "Why the default:" in template and "## Open questions" in template
+    agent = (root / "agents" / "po-brief.md").read_text()
+    assert "mission" in agent.lower() and "Why the default" in agent and "Cite the question" in agent

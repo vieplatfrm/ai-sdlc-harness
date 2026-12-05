@@ -161,7 +161,15 @@ repo. A step that reads the code repo says `reads_code: true`. To add a workflow
 `harness-overrides.yaml`. `config-check` checks every workflow: an unknown role, a `needs` that is not an earlier
 step, a step order that breaks an input, and two steps that write one path.
 
-**Project workflow (`workflows.project`, `scope: project`).** A project runs one extra workflow before its PBIs. It has
+**Project workflow (`workflows.project`, `scope: project`).** The project issue holds a high-level **mission** (for example
+"build an ecommerce website MVP this quarter to boost sales traffic"), not a specification. The PO cannot ask the business,
+so the brief clarifies the mission through **open questions** (`project.min_questions`, default 3): about the goal, the
+users, the scope (the MVP cut), the limits and the quality targets. Each question has 2 to 4 options with result and cost,
+a default, and a line `Why the default:` that says why. The brief is written as if the defaults were chosen, and each goal,
+scope line, quality target or PBI cites the question that decided it (`(Q2)`); the validator `brief_questions` fails a brief
+with too few questions, a default without a reason, or a question that nothing uses. A reviewer answers in a PR comment
+(`Q2: B` on its own line) or in the `decisions` of the front matter; the loop starts a review run and the PO revises the
+brief. The architecture step waits until the questions are decided. A project runs one extra workflow before its PBIs. It has
 two steps on the pseudo PBI `_project` (files in `specs/_project/`): `brief` (PO) writes `brief.md` with the goals, scope,
 quality targets and a table of PBIs (`P-nn`, title, summary, priority, depends on); `architecture` (SA) needs the merged
 brief and writes `architecture.md` with the context, containers, **deployment model** (environments, hosting, how to

@@ -441,3 +441,33 @@ def check_pbi_table(ctx: Context) -> list[Finding]:
                 elif dep == pid:
                     out.append(Finding(v, f"{pid}: depends on itself"))
     return out
+
+
+@validator("brief_questions")
+def check_brief_questions(ctx: Context) -> list[Finding]:
+    """project-brief: the mission is clarified through open questions, and the answers are used. At least
+    `project.min_questions` questions; each says why its default is the better choice; each is cited by a
+    goal, the scope, a quality target or a PBI (the answer shaped it)."""
+    from harness import frontmatter as fm
+
+    v = "brief_questions"
+    out: list[Finding] = []
+    minimum = int((ctx.cfg.get("project") or {}).get("min_questions", 3))
+    body = ctx.body
+    qs = md.questions(body)
+    if len(qs) < minimum:
+        out.append(Finding(v, f"{len(qs)} open question(s). A brief needs {minimum} or more: ask about the goals, "
+                              "the scope, the quality targets and what the mission leaves open"))
+    cited: set[str] = set()
+    for sec in md.sections(body, level=2):
+        if _norm(sec.title) in ("goals", "scope", "quality targets", "pbis"):
+            text = "\n".join(ln.text for ln in sec.lines)
+            cited |= {fm.normalize_qid(m) for m in re.findall(r"\bQ-?\d+\b", text)}
+    for q in qs:
+        qid = fm.normalize_qid(q.qid)
+        if not any(t.strip().lower().startswith("why the default") and t.split(":", 1)[-1].strip() for t in q.lines):
+            out.append(Finding(v, f"{q.qid} has no 'Why the default: <reason>' line", line=q.line))
+        if qid not in cited:
+            out.append(Finding(v, f"{q.qid} is not used: cite it, for example ({qid}), in the goal, scope, quality "
+                                  "target or PBI that its answer decides"))
+    return out
