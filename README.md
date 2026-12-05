@@ -145,7 +145,7 @@ Exit codes: `0` done, `1` not ready or needs a human, `2` usage or setup error.
 **Choose a workflow.** A workflow is a list of steps, and it is written in full under `workflows.<name>.steps` in
 `harness.yaml`. Each step has an `id`, a `role`, its `needs` (steps that must be merged first), and everything it
 does: `inputs`, `outputs`, `per`, `entry_trace`, validators. Nothing is shared between workflows. A `role` only picks
-the agent: `roles:` holds the agents (`label`, `agent`, `model`). `workflow:` picks the one that a PBI follows. Two
+the agent: `roles:` holds the agents (`label`, `title`, `agent`, `model`). `workflow:` picks the one that a PBI follows. Two
 ship with the harness:
 
 | Workflow | Steps (id: role) | Use |

@@ -270,6 +270,12 @@ def task_step(cfg: dict) -> str | None:
     return next((r for r in roles(cfg) if role_cfg(cfg, r).get("per") == "task" and is_code_role(cfg, r)), None)
 
 
+def role_title(cfg: dict, step: str) -> str:
+    """The full name of the role of a step (Product Owner), or its label."""
+    rc = role_cfg(cfg, step)
+    return rc.get("title") or rc.get("label") or step
+
+
 def first_step(cfg: dict) -> str | None:
     return next(iter(roles(cfg)), None)
 
@@ -324,6 +330,10 @@ def check_workflow(cfg: dict) -> list[str]:
         return ["workflows: none declared"]
     if workflow_name(cfg) not in flows:
         errors.append(f"workflow: '{workflow_name(cfg)}' is not declared under `workflows:`")
+    for rname, rcfg_ in pool.items():
+        for key in ("label", "title", "agent"):
+            if not str((rcfg_ or {}).get(key) or "").strip():
+                errors.append(f"roles.{rname}: needs a `{key}`" + (" (the full name, for example Product Owner)" if key == "title" else ""))
     for name, wf in flows.items():
         wf = wf or {}
         try:
