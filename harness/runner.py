@@ -835,7 +835,8 @@ def cmd_orchestrate(args) -> int:
             say(f"orchestrating PBI {pbi} (workflow {cfg.get('workflow')}). Runs each step, waits for your merge, "
                 f"answers review comments: {respond}. Ctrl-C stops.")
             result = orchestrate.watch(get_plan, run, out=say, poll=poll, respond=respond, once=args.once,
-                                       unknown_retries=oc["unknown_retries"], init=init)
+                                       unknown_retries=oc["unknown_retries"], init=init,
+                                       complete=lambda: rs.complete_pbi(cfg, pbi))
     except orchestrate.Busy as exc:
         raise UsageError(str(exc))
     except KeyboardInterrupt:
@@ -874,6 +875,21 @@ def cmd_init(args) -> int:
     say({"exists": "progress file: already on the default branch",
          "pending": f"progress file: the PR branch {result.get('branch')} exists",
          "pr_opened": f"progress file: PR {result.get('pr_url')}"}[result["outcome"]])
+    return EXIT_OK
+
+
+def cmd_complete(args) -> int:
+    """Mark a finished PBI: Project status Done and no running labels on the issue (G64)."""
+    specs_dir = _specs_dir(args)
+    cfg = hc.load_config(specs_dir)
+    rows = pbi_status(argparse.Namespace(pbi=args.pbi, repo=str(specs_dir), offline=False,
+                                         code_dir=getattr(args, "code_dir", None)))
+    open_rows = [r for r in rows if progress.state_of(r)[0] != "done"]
+    if open_rows:
+        names = ", ".join(orchestrate.step_name(cfg, r) for r in open_rows[:5])
+        raise UsageError(f"PBI {args.pbi} is not done: {names}")
+    result = rs.complete_pbi(cfg, str(args.pbi))
+    say(f"PBI {args.pbi}: status Done; labels off the issue: {', '.join(result['labels_removed'])}")
     return EXIT_OK
 
 
@@ -991,6 +1007,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = step_args(sub.add_parser("finish", help="stamp, exit gate, commit, push, PR, status"), new=False)
     sp.add_argument("--no-pr", action="store_true")
     sp.set_defaults(fn=cmd_finish)
+
+    sp = sub.add_parser("complete", help="mark a finished PBI: Project status Done, running labels off")
+    sp.add_argument("--repo", default=".")
+    sp.add_argument("--pbi", required=True)
+    sp.add_argument("--code-dir")
+    sp.set_defaults(fn=cmd_complete)
 
     sp = sub.add_parser("clean", help="remove the worktrees of local runs")
     sp.add_argument("--repo", default=".")

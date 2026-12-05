@@ -50,6 +50,21 @@ def test_it_runs_a_step_waits_for_the_merge_and_runs_the_next():
     assert sum("waiting:" in ln for ln in sim.lines) == 2  # a line only when the state changes
 
 
+def test_when_all_steps_are_done_the_issue_is_completed():
+    calls = []
+    sim = Sim([plan(done=True)])
+    assert sim.go(complete=lambda: calls.append(1))["stop"] == "done" and calls == [1]
+
+
+def test_a_failed_completion_is_a_warning_with_the_command_to_run():
+    def bad():
+        raise RuntimeError("no token")
+
+    sim = Sim([plan(done=True)])
+    assert sim.go(complete=bad) == {"stop": "done", "code": 0}
+    assert any("harness complete --pbi 2" in ln for ln in sim.lines)
+
+
 def test_a_review_comment_starts_a_reply_once():
     waiting = plan(waiting=[("product", "#5", True, "1 to answer")])
     sim = Sim([waiting, waiting, plan(done=True)])

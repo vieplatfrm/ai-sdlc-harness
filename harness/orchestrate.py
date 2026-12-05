@@ -135,7 +135,7 @@ def _line(p: dict) -> str:
 
 
 def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond: bool = True,
-          unknown_retries: int = 3, once: bool = False, init=None) -> dict:
+          unknown_retries: int = 3, once: bool = False, init=None, complete=None) -> dict:
     """Run the workflow of one PBI until a person is needed. Returns {"stop": reason, "code": exit code}.
 
     get_plan() -> the dict of `plan`; run(kind, item) -> exit code, kind is "run" or "respond"; both are
@@ -152,6 +152,12 @@ def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond
         p = get_plan()
         if p["done"]:
             out(f"PBI {p['pbi']}: all steps are done.")
+            if complete:
+                try:
+                    complete()
+                    out("the issue: Project status Done, running labels off.")
+                except Exception as exc:  # the work is done; the issue is only a view
+                    out(f"warning: the issue was not updated: {exc}. Run: harness complete --pbi {p['pbi']}")
             return {"stop": "done", "code": 0}
         item = p["next"][0] if p["next"] else None
         if item:
