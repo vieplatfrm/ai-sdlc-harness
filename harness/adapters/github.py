@@ -86,8 +86,19 @@ class GitHubAdapter(PbiAdapter):
     def issue_repo(self) -> str:
         return self.g["issue_repo"]
 
+    def _no(self, item_id):
+        """The issue number. The pseudo PBI `_project` is the issue of the project (`project.issue`)."""
+        if str(item_id) == "_project":
+            n = (self.cfg.get("project") or {}).get("issue")
+            if not n:
+                raise RuntimeError("the project workflow needs `project.issue: <issue number>` in "
+                                   "harness-overrides.yaml: the issue that describes the project")
+            return n
+        return item_id
+
     # ------------------------------------------------------------ contract
     def get_item(self, item_id) -> dict:
+        item_id = self._no(item_id)
         issue = self.gh.get_issue(self.issue_repo, item_id)
         if issue is None:
             raise KeyError(f"PBI #{item_id} not found in {self.issue_repo}")
@@ -101,11 +112,13 @@ class GitHubAdapter(PbiAdapter):
         }
 
     def comment(self, item_id, body: str) -> str:
+        item_id = self._no(item_id)
         out = self.gh.request("POST", f"/repos/{self.issue_repo}/issues/{item_id}/comments",
                               {"body": body})
         return (out or {}).get("html_url", "")
 
     def set_label(self, item_id, label: str, on: bool = True) -> None:
+        item_id = self._no(item_id)
         if on:
             self.gh.request("POST", f"/repos/{self.issue_repo}/issues/{item_id}/labels",
                             {"labels": [label]})
@@ -117,6 +130,7 @@ class GitHubAdapter(PbiAdapter):
                 raise
 
     def set_status(self, item_id, state: str, step: str | None = None) -> None:
+        item_id = self._no(item_id)
         proj = self.g.get("project") or {}
         status_map = proj.get("status_map") or {}
         if state not in status_map:
@@ -138,6 +152,23 @@ class GitHubAdapter(PbiAdapter):
         pr = self.gh.request("POST", f"/repos/{repo}/pulls",
                              {"title": title, "head": head, "base": base, "body": body})
         return (pr or {}).get("html_url", "")
+
+    def find_by_marker(self, marker: str) -> dict | None:
+        """The issue of this repo whose body holds `marker` (an HTML comment), or None."""
+        page = 1
+        while True:
+            issues = self.gh.get(f"/repos/{self.issue_repo}/issues", state="all", per_page=100, page=page) or []
+            for it in issues:
+                if "pull_request" not in it and marker in (it.get("body") or ""):
+                    return {"number": it["number"], "url": it.get("html_url")}
+            if len(issues) < 100:
+                return None
+            page += 1
+
+    def create_item(self, title: str, body: str, labels: list[str] | None = None) -> dict:
+        out = self.gh.request("POST", f"/repos/{self.issue_repo}/issues",
+                              {"title": title, "body": body, "labels": labels or []}) or {}
+        return {"number": out.get("number"), "url": out.get("html_url")}
 
     def link(self, item_id, url: str, kind: str = "pr") -> None:
         self.comment(item_id, f"Harness {kind}: {url}")

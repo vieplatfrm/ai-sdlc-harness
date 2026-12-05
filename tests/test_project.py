@@ -1,0 +1,222 @@
+"""The project workflow: a brief by the PO that lists the PBIs, then the architecture by the SA (G66)."""
+from __future__ import annotations
+
+import argparse
+import copy
+
+import pytest
+
+from harness import config as hc
+from harness import runner
+from harness import runner_stages as rs
+from harness import validators as v
+from harness.adapters.github import GitHubAdapter
+from harness.gates import ops
+from tests.conftest import PBI
+from tests.test_validators import ctx_for, errors
+
+BRIEF = """---
+artifact: brief
+pbi: _project
+status: draft
+---
+# Project brief: ShopLite
+
+## PBIs
+| ID | Title | Summary | Priority | Depends on |
+|---|---|---|---|---|
+| P-01 | Product catalog | Shoppers browse products. | high | none |
+| P-02 | Shopping cart | Shoppers keep products in a cart. | high | P-01 |
+"""
+
+
+def test_project_steps_are_found_but_are_not_steps_of_a_pbi(cfg):
+    assert "brief" not in hc.roles(cfg) and "brief" in cfg["project_roles"]
+    assert hc.role_cfg(cfg, "brief")["agent"] == "sdlc-harness:po-brief"        # found through the fallback
+    project = hc.for_pbi(cfg, hc.PROJECT)
+    assert hc.roles(project) == ["brief", "architecture"]
+    assert hc.workflow(project)["name"] == "project"
+    assert hc.for_pbi(cfg, "123") is cfg
+
+
+def test_project_files_have_their_own_folder(cfg):
+    assert hc.spec_path("123", "project:architecture.md") == "specs/_project/architecture.md"
+    assert hc.spec_path("123", "plan.md") == "specs/123/plan.md"
+    assert hc.producer_of(cfg, "project:architecture.md") == "architecture"
+    assert "solution" in hc.consumers_of(cfg, "project:architecture.md")
+
+
+def test_config_check_covers_the_project_workflow(cfg):
+    assert hc.check_config(cfg) == []
+    bad = copy.deepcopy(cfg)
+    bad["workflows"]["sdlc"]["steps"][2]["inputs"].append("project:nothing.md")
+    assert any("no step of a project workflow writes it" in e for e in hc.check_config(bad))
+    twice = copy.deepcopy(cfg)
+    twice["workflows"]["lite"]["scope"] = "project"
+    assert any("only one workflow may have `scope: project`" in e for e in hc.check_config(twice))
+    active = copy.deepcopy(cfg)
+    active["workflow"] = "project"
+    assert any("has `scope: project`" in e for e in hc.check_config(active))
+
+
+def test_solution_waits_for_the_project_architecture(specs_repo, merge_role, cfg):
+    for r in ("product", "requirements"):
+        merge_role(specs_repo, r)
+    report = ops.entry_gate(cfg, "solution", PBI, specs_repo, "main", offline=True)
+    failed = [c for c in report["checks"] if c["status"] == "FAIL"]
+    assert any("project:architecture.md" in c["detail"] for c in failed)
+
+
+def test_status_of_the_project_lists_its_two_steps(specs_repo, capsys):
+    rows = runner.pbi_status(argparse.Namespace(pbi=hc.PROJECT, repo=str(specs_repo), offline=True, code_dir=None))
+    assert [r["role"] for r in rows] == ["brief", "architecture"]
+    assert rows[0]["gate"] in ("READY", "PASS (partial)") and "brief.md" in rows[1]["gate"]
+    runner.cmd_status(argparse.Namespace(pbi=hc.PROJECT, repo=str(specs_repo), offline=True, code_dir=None))
+    assert capsys.readouterr().out.startswith("Project\n")
+
+
+def test_the_prompt_says_project_not_a_pbi_number(tmp_path):
+    text = rs.prompt("brief", hc.PROJECT, None, tmp_path)
+    assert "the project" in text and "#_project" not in text
+    assert "PBI #123" in rs.prompt("product", "123", None, tmp_path)
+
+
+# ---------------------------------------------------------------- the PBI table
+
+def table(rows: str) -> str:
+    return ("## PBIs\n| ID | Title | Summary | Priority | Depends on |\n|---|---|---|---|---|\n" + rows)
+
+
+def test_pbi_table_accepts_a_good_table(cfg):
+    ok = table("| P-01 | Catalog | Browse. | high | none |\n| P-02 | Cart | Keep. | medium | P-01 |\n")
+    assert errors(v.run(["pbi_table"], ctx_for(cfg, ok, "project-brief"))) == []
+
+
+@pytest.mark.parametrize("rows, message", [
+    ("", "has no row P-nn"),
+    ("| P-01 | A | a | high | none |\n| P-01 | B | b | high | none |\n", "P-01: the id is used twice"),
+    ("| P-01 | A | a | urgent | none |\n", "priority 'urgent'"),
+    ("| P-01 | A | a | high | P-09 |\n", "depends on P-09, which is not in the table"),
+    ("| P-01 | A | a | high | P-01 |\n", "depends on itself"),
+    ("| P-01 | | a | high | none |\n", "title and summary are required"),
+])
+def test_pbi_table_findings(cfg, rows, message):
+    assert any(message in f for f in errors(v.run(["pbi_table"], ctx_for(cfg, table(rows), "project-brief"))))
+
+
+# ---------------------------------------------------------------- issues from the brief
+
+class IssueAdapter:
+    def __init__(self):
+        self.items = {}
+
+    def find_by_marker(self, marker):
+        return self.items.get(marker)
+
+    def create_item(self, title, body, labels=None):
+        n = 100 + len(self.items)
+        item = {"number": n, "url": f"https://example.invalid/{n}", "title": title, "body": body, "labels": labels or []}
+        self.items[next(m for m in body.splitlines() if m.startswith("<!-- harness:brief-item:"))] = item
+        return {"number": n, "url": item["url"]}
+
+
+def test_the_brief_opens_one_issue_for_each_pbi_and_a_rerun_opens_none(cfg):
+    a = IssueAdapter()
+    first = rs.pbi_issues_of_brief(cfg, BRIEF, a)
+    assert [(r["id"], r["outcome"]) for r in first] == [("P-01", "created"), ("P-02", "created")]
+    cart = a.items["<!-- harness:brief-item:P-02 -->"]
+    assert cart["title"] == "Shopping cart" and "Depends on: P-01." in cart["body"]
+    assert cart["labels"] == [] and "ready" not in cart["body"].lower().split("priority")[0]   # no trigger label
+    again = rs.pbi_issues_of_brief(cfg, BRIEF, a)
+    assert [r["outcome"] for r in again] == ["exists", "exists"] and len(a.items) == 2
+
+
+# ---------------------------------------------------------------- GitHub adapter
+
+class FakeGH:
+    def __init__(self):
+        self.calls = []
+
+    def get_issue(self, repo, number):
+        self.calls.append(("get", number))
+        return {"number": number, "title": "t", "body": "", "state": "open", "labels": [], "html_url": "u"}
+
+    def request(self, method, path, body=None, params=None):
+        self.calls.append((method, path))
+        return {"number": 7, "html_url": "u"}
+
+    def get(self, path, **params):
+        self.calls.append(("GET", path))
+        return [{"number": 5, "body": "x <!-- harness:brief-item:P-01 --> y", "html_url": "u5"}]
+
+
+def test_the_pseudo_pbi_is_the_project_issue(cfg):
+    cfg = {**copy.deepcopy(cfg), "project": {"issue": 3}}
+    cfg["pbi"]["github"]["issue_repo"] = "org/repo"
+    gh = FakeGH()
+    a = GitHubAdapter(cfg, gh)
+    a.get_item("_project")
+    a.comment("_project", "hi")
+    a.set_label("_project", "x")
+    assert ("get", 3) in gh.calls and ("POST", "/repos/org/repo/issues/3/comments") in gh.calls
+    assert ("POST", "/repos/org/repo/issues/3/labels") in gh.calls
+    a.get_item("12")
+    assert ("get", "12") in gh.calls
+
+
+def test_the_project_issue_must_be_configured(cfg):
+    cfg = copy.deepcopy(cfg)
+    cfg["pbi"]["github"]["issue_repo"] = "org/repo"
+    with pytest.raises(RuntimeError, match="project.issue"):
+        GitHubAdapter(cfg, FakeGH()).get_item("_project")
+
+
+def test_find_and_create_use_the_issue_repo(cfg):
+    cfg = copy.deepcopy(cfg)
+    cfg["pbi"]["github"]["issue_repo"] = "org/repo"
+    gh = FakeGH()
+    a = GitHubAdapter(cfg, gh)
+    assert a.find_by_marker("<!-- harness:brief-item:P-01 -->") == {"number": 5, "url": "u5"}
+    assert a.find_by_marker("<!-- harness:brief-item:P-09 -->") is None
+    assert a.create_item("T", "B")["number"] == 7 and ("POST", "/repos/org/repo/issues") in gh.calls
+
+
+def test_the_loop_hook_runs_each_pass_and_a_failure_is_a_warning():
+    from harness import orchestrate as orch
+    from tests.test_watch import Sim, plan
+    seen, sim = [], Sim([plan(done=True)])
+
+    def boom(p):
+        seen.append(p["pbi"])
+        raise RuntimeError("no network")
+
+    assert sim.go(each=boom)["stop"] == "done" and seen == ["2"]
+    assert any("warning: no network" in ln for ln in sim.lines)
+    assert orch  # the module under test
+
+
+def test_the_entry_gate_reads_the_project_issue(cfg):
+    from harness.gates.checks import e1_exists
+    from harness.gates.context import GateContext
+
+    class GH:
+        def __init__(self):
+            self.asked = []
+
+        def get_issue(self, repo, number):
+            self.asked.append(number)
+            return {"state": "open", "labels": [{"name": "ready"}]}
+
+    cfg = hc.for_pbi(copy.deepcopy(cfg), hc.PROJECT)
+    cfg["pbi"]["github"]["issue_repo"] = "org/repo"
+    base = dict(cfg=cfg, role="brief", pbi=hc.PROJECT, repo=None, ref="main", offline=False)
+
+    def ctx(project):
+        c = copy.deepcopy(cfg)
+        c["project"] = project
+        return GateContext(**{**base, "cfg": c, "github": GH()})
+
+    missing = e1_exists.run(ctx({"issue": None}))
+    assert missing.status == "FAIL" and "project.issue" in missing.detail
+    with_issue = ctx({"issue": 3})
+    assert e1_exists.run(with_issue).status == "PASS" and with_issue.github.asked == [3]

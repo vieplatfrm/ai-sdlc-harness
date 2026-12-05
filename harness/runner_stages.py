@@ -121,6 +121,38 @@ def complete_pbi(cfg: dict, pbi: str, a=None) -> dict:
     return {"outcome": "completed", "labels_removed": names}
 
 
+def pbi_issues_of_brief(cfg: dict, brief_text: str, a=None) -> list[dict]:
+    """The merged project brief lists the PBIs of the project (table `P-nn`). Open one issue for each, without
+    the trigger label: a person starts a PBI by adding it. A marker in the body makes a rerun safe."""
+    from harness import frontmatter as fm
+    from harness.validators.domain import table_rows
+
+    a = a or adapter(cfg)
+    try:
+        body = fm.split(brief_text)[1]
+    except fm.FrontMatterError:
+        body = brief_text
+    out = []
+    for cells in table_rows(body, r"P-\d+"):
+        pid, title, summary = cells[0], cells[1], cells[2] if len(cells) > 2 else ""
+        priority = cells[3] if len(cells) > 3 else ""
+        depends = cells[4] if len(cells) > 4 else ""
+        marker = f"<!-- harness:brief-item:{pid} -->"
+        found = a.find_by_marker(marker)
+        if found:
+            out.append({"id": pid, "outcome": "exists", **found})
+            continue
+        text = [summary, "", f"Part of the project brief (`specs/{hc.PROJECT}/brief.md`, item {pid})."]
+        if priority:
+            text.append(f"Priority: {priority}.")
+        if depends and depends.lower() not in ("-", "none", "n/a"):
+            text.append(f"Depends on: {depends}. Start this PBI after those are done.")
+        text += ["", marker]
+        made = a.create_item(title, "\n".join(text))
+        out.append({"id": pid, "outcome": "created", **made})
+    return out
+
+
 def _labels(cfg: dict) -> dict:
     return ((cfg.get("pbi") or {}).get("github") or {}).get("labels") or {}
 
@@ -239,14 +271,15 @@ def review_stop(work_dir: Path) -> str | None:
 
 def prompt(role: str, pbi: str, task: str | None, work_dir: Path) -> str:
     t = f" task {task}" if task else ""
+    of = "the project (read the project issue with the pbi skill)" if pbi == hc.PROJECT else f"PBI #{pbi}"
     lines = [
-        f"Run your harness step for PBI #{pbi}{t}.",
+        f"Run your harness step for {of}{t}.",
         "Read the PBI with the pbi skill. Read only merged inputs on the default branch.",
         "Write your outputs and .harness/pr-description.md. Run the self-check skill before you finish.",
     ]
     if (Path(work_dir) / review.REVIEW_FILE).is_file():
         lines = [
-            f"Answer the reviewers of your PR for PBI #{pbi}{t}. Use the review-reply skill.",
+            f"Answer the reviewers of your PR for {of}{t}. Use the review-reply skill.",
             f"Read {review.REVIEW_MD}. Change your outputs where a reviewer is right.",
             f"Write one reply per item to {review.REPLIES_FILE}. Update .harness/pr-description.md "
             "only if the PR changes. Run the self-check skill before you finish.",

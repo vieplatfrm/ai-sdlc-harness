@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.12.0
+harness_version: 1.13.0
 template_version: 1.1.0
 
 pbi:
@@ -25,6 +25,9 @@ pbi:
         in_review: In review
         done: Done
       step_field: Harness step       # optional single-select field: PO, BA, SA, ...
+
+project:                             # the project workflow (`harness orchestrate --project`)
+  issue: null                        # the issue that describes the project. The project overrides set it
 
 repos:
   specs: $GITHUB_ORG/$REPO_SPEC
@@ -131,6 +134,7 @@ workflows:
           - requirements
         inputs:
           - requirements.md
+          - project:architecture.md      # the project architecture (workflow `project`) must be merged first
         entry_trace:
           - id: REQ
             defined_in: requirements.md
@@ -258,6 +262,7 @@ workflows:
           - smoke
         inputs:
           - quality-report.md          # merged after every task PR, so the dev notes are on the code default branch
+          - project:architecture.md    # the deployment model: environments, hosting, configuration and secrets
         outputs:
           - path: specs/{pbi}/deployment.md
             template: deployment
@@ -286,6 +291,48 @@ workflows:
               - budget
               - trace                  # a result for every REQ
               - findings               # typed findings; open_findings matches the table
+
+  project:
+    scope: project                   # not a PBI workflow: it runs once, on the pseudo PBI `_project` (files in specs/_project/)
+    description: Project brief (PO), which lists the PBIs, then the high-level architecture and deployment model (SA).
+    max_parallel: 1
+    steps:
+      - id: brief
+        role: po-brief
+        inputs:
+          - pbi                      # the project issue (project.issue in harness-overrides.yaml)
+        outputs:
+          - path: specs/_project/brief.md
+            template: project-brief
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - questions
+              - pbi_table            # the PBIs P-nn that the harness opens as issues after the merge
+
+      - id: architecture
+        role: sa-architecture
+        reads_code: true
+        needs:
+          - brief
+        inputs:
+          - brief.md
+        outputs:
+          - path: specs/_project/architecture.md
+            template: project-architecture
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - questions
+          - path: specs/_project/adr/*.md
+            template: adr-madr
+            optional: true
+            validators:
+              - template
 
   lite:
     description: Two steps. The PO writes the product file. The PE designs, builds and tests it in one code PR.
@@ -383,6 +430,18 @@ roles:
     title: Business Analyst (demo)
     agent: sdlc-harness:ba-demo
     model: standard
+
+  po-brief:
+    label: PO brief
+    title: Product Owner (project brief)
+    agent: sdlc-harness:po-brief
+    model: standard
+
+  sa-architecture:
+    label: SA architecture
+    title: Solution Architect (project architecture)
+    agent: sdlc-harness:sa-architecture
+    model: strong
 
   pe:
     label: PE

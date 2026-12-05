@@ -130,6 +130,9 @@ def load_config(repo_dir: str | Path | None = None, defaults: Path | None = None
     return resolve(cfg)
 
 
+PROJECT = "_project"        # the pseudo PBI of the project workflow: its files are in specs/_project/
+
+
 def resolve(cfg: dict) -> dict:
     """G59: `roles` in the file are agents (label, agent, model). A workflow is a list of steps. After load,
     `cfg["roles"]` holds the steps of the active workflow, keyed by step id, so the rest of the harness reads
@@ -139,6 +142,26 @@ def resolve(cfg: dict) -> dict:
     wf = (cfg.get("workflows") or {}).get(workflow_name(cfg))
     if isinstance(wf, dict) and wf.get("steps"):
         cfg["roles"] = steps_of(cfg, wf)
+    cfg["project_roles"] = {}
+    for w in (cfg.get("workflows") or {}).values():
+        if isinstance(w, dict) and w.get("scope") == "project":
+            cfg["project_roles"].update(steps_of(cfg, w))
+    return cfg
+
+
+def project_workflow_name(cfg: dict) -> str | None:
+    return next((n for n, w in (cfg.get("workflows") or {}).items()
+                 if isinstance(w, dict) and w.get("scope") == "project"), None)
+
+
+def for_pbi(cfg: dict, pbi: Any) -> dict:
+    """cfg for the item that a command works on: the project workflow for the pseudo PBI `_project`,
+    else the active PBI workflow. A command that knows its PBI calls this once after it loads the config."""
+    name = project_workflow_name(cfg)
+    if str(pbi) == PROJECT:
+        if not name:
+            raise ConfigError("no workflow has `scope: project`")
+        return {**cfg, "roles": cfg.get("project_roles") or {}, "workflow": name}
     return cfg
 
 
@@ -186,6 +209,8 @@ def role_cfg(cfg: dict, role: str) -> dict:
     try:
         return cfg["roles"][role]
     except KeyError as exc:
+        if role in (cfg.get("project_roles") or {}):   # a step of the project workflow
+            return cfg["project_roles"][role]
         raise ConfigError(f"unknown role '{role}'. Known: {', '.join(roles(cfg))}") from exc
 
 
@@ -251,7 +276,9 @@ def expand(pattern: str, pbi: Any, task: Any = None) -> str:
 
 
 def spec_path(pbi: Any, name: str) -> str:
-    """Input file name -> path in the specs repo."""
+    """Input file name -> path in the specs repo. `project:<file>` is a file of the project workflow."""
+    if name.startswith("project:"):
+        return f"specs/{PROJECT}/{name.split(':', 1)[1]}"
     return f"specs/{pbi}/{name}"
 
 
@@ -339,6 +366,14 @@ def check_workflow(cfg: dict) -> list[str]:
         return ["workflows: none declared"]
     if workflow_name(cfg) not in flows:
         errors.append(f"workflow: '{workflow_name(cfg)}' is not declared under `workflows:`")
+    elif (flows[workflow_name(cfg)] or {}).get("scope") == "project":
+        errors.append(f"workflow: '{workflow_name(cfg)}' has `scope: project`; a PBI follows a PBI workflow")
+    scopes = {n: (w or {}).get("scope", "pbi") for n, w in flows.items()}
+    for n, sc in scopes.items():
+        if sc not in ("pbi", "project"):
+            errors.append(f"workflows.{n}.scope: must be pbi or project")
+    if sum(sc == "project" for sc in scopes.values()) > 1:
+        errors.append("workflows: only one workflow may have `scope: project`")
     for rname, rcfg_ in pool.items():
         for key in ("label", "title", "agent"):
             if not str((rcfg_ or {}).get(key) or "").strip():
@@ -382,6 +417,11 @@ def check_workflow(cfg: dict) -> list[str]:
         for sid in roles(v):
             for inp in role_inputs(v, sid):
                 name_ = join_source(inp) if inp.kind == "join" else inp.name if inp.kind == "file" else None
+                if name_ and name_.startswith("project:"):
+                    if not producer_of(cfg, name_):
+                        errors.append(f"workflows.{name}.steps.{sid}: input '{name_}': no step of a project "
+                                      "workflow writes it")
+                    continue
                 producer = producer_of(v, name_) if name_ else None
                 if producer and producer != sid and producer not in reach.get(sid, set()):
                     errors.append(f"workflows.{name}.steps.{sid}: input '{name_}' is written by step "
@@ -391,7 +431,8 @@ def check_workflow(cfg: dict) -> list[str]:
 
 def producer_of(cfg: dict, name: str) -> str | None:
     """Role whose output file name equals `name` (for example plan.md -> tl)."""
-    for role in roles(cfg):
+    name = name.split(":", 1)[1] if name.startswith("project:") else name
+    for role in roles(cfg) + list(cfg.get("project_roles") or {}):
         for out in role_outputs(cfg, role):
             for pat in out.patterns():
                 if pat and Path(pat).name == name:
@@ -449,6 +490,8 @@ def _check_steps(v: dict, wf: str) -> list[str]:
             if inp.kind == "join" and name is None:
                 errors.append(f"{where}: unknown join '{inp.join}'")
                 continue
+            if name.startswith("project:"):
+                continue   # a file of the project workflow: checked in check_workflow
             if name not in produced_before:
                 errors.append(f"{where}: input '{name}' is not an output of an earlier step")
         for out in outputs:

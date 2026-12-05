@@ -32,6 +32,12 @@ class PbiAdapter(ABC):
     def set_label(self, item_id, label: str, on: bool = True) -> None:  # optional
         raise NotImplementedError
 
+    def find_by_marker(self, marker: str) -> dict | None:  # optional: the item whose body holds the marker
+        raise NotImplementedError
+
+    def create_item(self, title: str, body: str, labels: list[str] | None = None) -> dict:  # optional
+        raise NotImplementedError
+
     # PR discussion (harness.review): read the review, reply in a thread, comment on the PR.
     def pr_review_data(self, repo: str, pr) -> dict:  # optional
         raise NotImplementedError
