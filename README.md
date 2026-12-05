@@ -142,6 +142,16 @@ harness finish  --role po --pbi 1 [--no-pr]
 
 Exit codes: `0` done, `1` not ready or needs a human, `2` usage or setup error.
 
+**Workflow and orchestrator.** The workflow is declared in `harness.yaml`: `workflow: sdlc` names it and
+`workflows.sdlc.steps` lists the steps (`id`, `role`, `needs`). A step starts after the steps it `needs` are merged,
+and `max_parallel` limits the steps in review at once (dev tasks run one by one by default). `config-check` rejects
+an unknown role, a `needs` that is not an earlier step, and an order that breaks a role input (for example `sa`
+without `ba`). `harness plan --pbi N [--json]` joins the workflow, the live state (merged PRs, artifacts, entry
+gates) and `specs/N/progress.md`. It prints the steps to run now (`next`), the PRs a person must merge or answer
+(`waiting`), the steps that are blocked, and where the file and GitHub differ (`drift`). The `orchestrator` agent
+(`claude --agent sdlc-harness:orchestrator`, then "continue PBI N") runs only the commands that `harness plan`
+printed, one at a time, and stops when a person must act. It never merges. The decision stays in code.
+
 **Progress file (`specs/<pbi>/progress.md`).** When a PBI becomes ready, the CI route step (or `harness init --pbi N`)
 opens a small PR that adds this file. It has one row for each role and dev task (state, PR, artifact) and a
 "Current step" line. Each spec role's PR updates it; the role's own row says "in review". The file shows the state
