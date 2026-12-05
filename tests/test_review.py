@@ -320,7 +320,11 @@ def test_route_starts_no_agent_when_runs_are_local(monkeypatch, tmp_path, capsys
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setattr(steps, "load_cfg", lambda: {"runner": {"agent_runs": mode}})
     monkeypatch.setattr(steps, "route_event", lambda *a, **k: [steps._job("po", 7)])
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    inits: list = []
+    monkeypatch.setattr(steps.rs, "init_pbi", lambda cfg, repo, pbi, a=None: inits.append(pbi) or {"outcome": "exists"})
     assert steps.main(["route"]) == 0
+    assert inits == ["7"]      # G56: a ready PBI gets its progress file. Never run init against the real clone here
     out = capsys.readouterr()
     matrix = json.loads(out.out.strip().removeprefix("matrix="))
     assert bool(matrix) is expect_jobs
@@ -452,3 +456,19 @@ def test_stamp_shows_a_choice_of_an_earlier_run(tmp_path, cfg):
     ops.stamp(cfg, "po", PBI, tmp_path, tmp_path, "HEAD", pr=9, chosen=[])
     _, body = fm.split(p.read_text())
     assert "Default used: A\nReviewer action: B (reviewer ann, PR #9)\n" in body
+
+
+def test_route_does_not_open_a_progress_pr_outside_actions(monkeypatch, tmp_path):
+    """A person's clone or a test run must never get a branch or a push from `route`."""
+    event = tmp_path / "event.json"
+    event.write_text("{}")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "issues")
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(steps, "load_cfg", lambda: {"runner": {"agent_runs": "ci"}})
+    monkeypatch.setattr(steps, "route_event", lambda *a, **k: [steps._job("po", 7)])
+
+    def boom(*a, **k):
+        raise AssertionError("init_pbi must not run outside GitHub Actions")
+    monkeypatch.setattr(steps.rs, "init_pbi", boom)
+    assert steps.main(["route"]) == 0

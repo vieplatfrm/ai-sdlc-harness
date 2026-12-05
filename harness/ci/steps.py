@@ -213,12 +213,17 @@ def route_event(cfg: dict, repo: Path, event_name: str, event: dict, push_stale:
     return out
 
 
+def in_actions() -> bool:
+    """The progress file PR is opened from the route job only, never from a person's clone or a test."""
+    return bool(os.environ.get("GITHUB_ACTIONS"))
+
+
 def cmd_route(args) -> int:
     cfg = load_cfg()
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     jobs = route_event(cfg, Path.cwd(), os.environ.get("GITHUB_EVENT_NAME", ""), event,
                        push_stale=not args.no_push)
-    if os.environ.get("GITHUB_EVENT_NAME") in ("issues", "repository_dispatch"):
+    if in_actions() and os.environ.get("GITHUB_EVENT_NAME") in ("issues", "repository_dispatch"):
         for pbi in sorted({j["pbi"] for j in jobs if j["role"] == "po" and not j.get("pr_number")}):
             try:  # G56: a PBI that became ready gets its progress file
                 res = rs.init_pbi(cfg, Path.cwd(), str(pbi))
