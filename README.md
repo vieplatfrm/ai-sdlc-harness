@@ -161,6 +161,17 @@ repo. A step that reads the code repo says `reads_code: true`. To add a workflow
 `harness-overrides.yaml`. `config-check` checks every workflow: an unknown role, a `needs` that is not an earlier
 step, a step order that breaks an input, and two steps that write one path.
 
+**Project workflow (`workflows.project`, `scope: project`).** A project runs one extra workflow before its PBIs. It has
+two steps on the pseudo PBI `_project` (files in `specs/_project/`): `brief` (PO) writes `brief.md` with the goals, scope,
+quality targets and a table of PBIs (`P-nn`, title, summary, priority, depends on); `architecture` (SA) needs the merged
+brief and writes `architecture.md` with the context, containers, **deployment model** (environments, hosting, how to
+deploy, configuration, secrets, provisioning, what a deployment request looks like) and the decisions, plus ADRs. Start it
+with `harness orchestrate --project` (the same watch loop). It reads the project issue: set `project.issue: <number>` in
+`harness-overrides.yaml` and add the `ready` label to that issue. When the brief is merged, the loop opens one issue for each
+PBI row, without the `ready` label (a hidden marker makes a rerun safe); a person starts each PBI with `ready`. In the
+`sdlc` workflow, `solution` and `deploy` list `project:architecture.md` as an input, so no PBI reaches `solution` before the
+architecture is merged, and the SA of a PBI records only what differs from it. A project issue is completed like a PBI.
+
 **Deploy and demo (`sdlc`).** After the quality report, the `deploy` step (DevOps Engineer) deploys the merged code with
 `commands.deploy` and `commands.smoke` of the code repo (`harness-overrides.yaml`), and writes `specs/<pbi>/deployment.md`.
 The `implement` step hands deployment needs to it: each dev note has a **Deployment requests** table (`T-03.1`, kind

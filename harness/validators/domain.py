@@ -411,3 +411,33 @@ def check_findings(ctx: Context) -> list[Finding]:
     elif verdict == "REWORK" and not open_n:
         out.append(Finding(v, "Verdict is REWORK but no finding is open"))
     return out
+
+
+@validator("pbi_table")
+def check_pbi_table(ctx: Context) -> list[Finding]:
+    """project-brief: the PBIs P-nn that the harness opens as issues. Unique ids, a title, known dependencies."""
+    v = "pbi_table"
+    rows = table_rows(ctx.body, r"P-\d+")
+    if not rows:
+        return [Finding(v, "the PBIs table has no row P-nn")]
+    out: list[Finding] = []
+    ids = [r[0] for r in rows]
+    for pid in sorted({i for i in ids if ids.count(i) > 1}):
+        out.append(Finding(v, f"{pid}: the id is used twice"))
+    for cells in rows:
+        pid = cells[0]
+        if len(cells) < 5:
+            out.append(Finding(v, f"{pid}: the row needs 5 cells (ID, Title, Summary, Priority, Depends on)"))
+            continue
+        _, title, summary, priority, depends = cells[:5]
+        if not title or not summary:
+            out.append(Finding(v, f"{pid}: title and summary are required"))
+        if priority.lower() not in ("high", "medium", "low"):
+            out.append(Finding(v, f"{pid}: priority '{priority}' is not one of high, medium, low"))
+        if depends.lower() not in ("", "-", "none", "n/a"):
+            for dep in re.findall(r"P-\d+", depends):
+                if dep not in ids:
+                    out.append(Finding(v, f"{pid}: depends on {dep}, which is not in the table"))
+                elif dep == pid:
+                    out.append(Finding(v, f"{pid}: depends on itself"))
+    return out

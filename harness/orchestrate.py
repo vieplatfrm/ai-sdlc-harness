@@ -159,7 +159,7 @@ def _line(p: dict) -> str:
 
 
 def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond: bool = True,
-          unknown_retries: int = 3, once: bool = False, init=None, complete=None) -> dict:
+          unknown_retries: int = 3, once: bool = False, init=None, complete=None, each=None) -> dict:
     """Run the workflow of one PBI until a person is needed. Returns {"stop": reason, "code": exit code}.
 
     get_plan() -> the dict of `plan`; run(kind, item) -> exit code, kind is "run" or "respond"; both are
@@ -174,6 +174,11 @@ def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond
             out(f"warning: progress file not created: {exc}")
     while True:
         p = get_plan()
+        if each:
+            try:
+                each(p)
+            except Exception as exc:  # a side task never stops the work
+                out(f"warning: {exc}")
         if p.get("rework") and not p["next"] and not p["waiting"]:
             r = p["rework"][0]
             out(f"stop: every step is merged, but {r['file']} has {r['field']} = {r['value']} (need {r['wanted']}). "

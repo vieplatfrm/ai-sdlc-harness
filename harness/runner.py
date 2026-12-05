@@ -618,7 +618,7 @@ READY = ("READY", "PASS (partial)")
 
 def pbi_status(args) -> list[dict]:
     specs_dir = _specs_dir(args)
-    cfg = hc.load_config(specs_dir)
+    cfg = hc.for_pbi(hc.load_config(specs_dir), args.pbi)
     ref = specs_ref(cfg, specs_dir, args.offline)
     gh = _github(args.offline)
     repos = cfg.get("repos") or {}
@@ -699,7 +699,7 @@ def _actionable(row) -> bool:
 
 def cmd_status(args) -> int:
     rows = pbi_status(args)
-    say(f"PBI {args.pbi}")
+    say("Project" if str(args.pbi) == hc.PROJECT else f"PBI {args.pbi}")
     names = [r["role"] + (f" {r['task']}" if r["task"] else "") for r in rows]
     w = max([len("step")] + [len(n) for n in names]) + 2
     say(f"{'step':<{w}}{'artifact':<34}{'status':<10}{'PR':<14}gate")
@@ -789,7 +789,12 @@ def cmd_orchestrate(args) -> int:
     errors = hc.check_config(cfg)
     if errors:
         raise UsageError("config-check failed: " + "; ".join(errors[:3]))
+    if args.project:
+        args.pbi = hc.PROJECT
+    if not args.pbi:
+        raise UsageError("give --pbi N, or --project for the project workflow")
     pbi = str(args.pbi)
+    cfg = hc.for_pbi(cfg, pbi)
     if args.chat:
         argv = orchestrator_argv(pbi)
         if args.dry_run:
@@ -800,6 +805,18 @@ def cmd_orchestrate(args) -> int:
     oc = hc.orchestrator_cfg(cfg)
     poll = args.poll or oc["poll_seconds"]
     respond = oc["respond_to_comments"] and not args.no_respond
+    issues_made: list[bool] = []
+
+    def each(p: dict) -> None:
+        """Project workflow: when the brief is merged, open the issues of its PBI table (once)."""
+        if pbi != hc.PROJECT or issues_made:
+            return
+        brief = gitutil.show(specs_dir, specs_ref(cfg, specs_dir, False), hc.spec_path(pbi, "brief.md"))
+        if brief is None:
+            return
+        for r in rs.pbi_issues_of_brief(cfg, brief):
+            say(f"PBI {r['id']}: issue #{r['number']} ({r['outcome']}) {r.get('url') or ''}")
+        issues_made.append(True)
 
     def get_plan() -> dict:
         status_args = argparse.Namespace(pbi=pbi, repo=str(specs_dir), offline=False, code_dir=None)
@@ -837,7 +854,7 @@ def cmd_orchestrate(args) -> int:
             say(f"orchestrating PBI {pbi} (workflow {cfg.get('workflow')}). Runs each step, waits for your merge, "
                 f"answers review comments: {respond}. Ctrl-C stops.")
             result = orchestrate.watch(get_plan, run, out=say, poll=poll, respond=respond, once=args.once,
-                                       unknown_retries=oc["unknown_retries"], init=init,
+                                       unknown_retries=oc["unknown_retries"], init=init, each=each,
                                        complete=lambda: rs.complete_pbi(cfg, pbi))
     except orchestrate.Busy as exc:
         raise UsageError(str(exc))
@@ -850,7 +867,7 @@ def cmd_orchestrate(args) -> int:
 def cmd_plan(args) -> int:
     """What to do next for a PBI: the declared workflow, the live state and the progress file (G57)."""
     specs_dir = _specs_dir(args)
-    cfg = hc.load_config(specs_dir)
+    cfg = hc.for_pbi(hc.load_config(specs_dir), args.pbi)
     rows = pbi_status(args)
     record = gitutil.show(specs_dir, specs_ref(cfg, specs_dir, args.offline), progress.path(args.pbi))
     ref = specs_ref(cfg, specs_dir, args.offline)
@@ -863,7 +880,7 @@ def cmd_plan(args) -> int:
 def cmd_init(args) -> int:
     """Open the PR that adds specs/<pbi>/progress.md (G56). CI does this when a PBI becomes ready."""
     specs_dir = _specs_dir(args)
-    cfg = hc.load_config(specs_dir)
+    cfg = hc.for_pbi(hc.load_config(specs_dir), args.pbi)
     if not args.offline:
         rs.run_git(specs_dir, "fetch", "-q", "origin", auth=True)
     rows = None
@@ -885,7 +902,7 @@ def cmd_init(args) -> int:
 def cmd_complete(args) -> int:
     """Mark a finished PBI: Project status Done and no running labels on the issue (G64)."""
     specs_dir = _specs_dir(args)
-    cfg = hc.load_config(specs_dir)
+    cfg = hc.for_pbi(hc.load_config(specs_dir), args.pbi)
     rows = pbi_status(argparse.Namespace(pbi=args.pbi, repo=str(specs_dir), offline=False,
                                          code_dir=getattr(args, "code_dir", None)))
     open_rows = [r for r in rows if progress.state_of(r)[0] != "done"]
@@ -1031,7 +1048,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("orchestrate", help="run the workflow of a PBI until a person is needed (watch loop)")
     sp.add_argument("--repo", default=".")
-    sp.add_argument("--pbi", required=True)
+    sp.add_argument("--pbi")
+    sp.add_argument("--project", action="store_true", help="run the project workflow (brief, architecture)")
     sp.add_argument("--chat", action="store_true", help="open the orchestrator agent in Claude instead of the loop")
     sp.add_argument("--poll", type=int, default=0, metavar="SECONDS", help="seconds between checks while a PR waits")
     sp.add_argument("--once", action="store_true", help="do one action, then stop")
