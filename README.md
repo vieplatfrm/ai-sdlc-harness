@@ -142,6 +142,12 @@ harness finish  --role po --pbi 1 [--no-pr]
 
 Exit codes: `0` done, `1` not ready or needs a human, `2` usage or setup error.
 
+**Progress file (`specs/<pbi>/progress.md`).** When a PBI becomes ready, the CI route step (or `harness init --pbi N`)
+opens a small PR that adds this file. It has one row for each role and dev task (state, PR, artifact) and a
+"Current step" line. Each spec role's PR updates it; the role's own row says "in review". The file shows the state
+when that PR opened. Dev PRs live in the code repo and a PR cannot record its own merge, so the live view is still
+`harness status --pbi N`. Only the harness writes the file.
+
 **Auto-merge (`review.human_merge`).** By default a person merges every PR (`every-step`). Set
 `review.human_merge: no-open-questions` in `harness-overrides.yaml` and the harness turns on GitHub auto-merge for
 a PR whose output has no open question. An open question has no reviewer decision yet (no `Qn: X` choice; the
