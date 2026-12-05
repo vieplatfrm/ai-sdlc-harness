@@ -335,26 +335,41 @@ def post_replies(step: Step, a, rv: dict, sha: str, handoff_ids: dict | None = N
 
 
 def open_questions(step: Step, wd: Path) -> list[str]:
-    """Questions in the role's output files that no reviewer has answered (no decision, or only the
-    agent's default). A PR with one of these needs a person to read it and choose."""
+    """Questions that no reviewer has answered (no decision, or only the agent's default). A PR with one
+    of these needs a person to read it and choose. Two places hold questions (G55): the role's output
+    files, and the PR description (`## Decisions for you`, written by the agent)."""
     from harness import frontmatter as fm
     from harness import markdown as md
     found: list[str] = []
+    chosen: set[str] = set()   # question ids a reviewer answered, in any output file
+    asked: list[tuple[str, str]] = []
     for out in hc.role_outputs(step.cfg, step.role):
         for pat in out.patterns():
             for f in sorted(glob.glob(str(wd / hc.expand(pat, step.pbi, step.task)))):
                 if not f.endswith(".md") or not os.path.isfile(f):
                     continue
+                rel = os.path.relpath(f, wd)
                 try:
                     data, body = fm.split(Path(f).read_text(encoding="utf-8"))
                 except (fm.FrontMatterError, OSError):
-                    found.append(f"{os.path.relpath(f, wd)}: unreadable")
+                    found.append(f"{rel}: unreadable")
                     continue
                 decisions = (data or {}).get("decisions") or {}
+                chosen |= {fm.normalize_qid(str(k)) for k in decisions
+                           if not (fm.decision_value(decisions, str(k)) or "(default)").endswith("(default)")}
                 for q in md.questions(body):
                     value = fm.decision_value(decisions, q.qid)
                     if value is None or value.endswith("(default)"):
-                        found.append(f"{os.path.relpath(f, wd)} {q.qid}")
+                        asked.append((rel, q.qid))
+    desc = wd / ops.PR_DESCRIPTION
+    if desc.is_file():
+        try:
+            asked += [(ops.PR_DESCRIPTION, q.qid) for q in md.questions(fm.split(desc.read_text(encoding="utf-8"))[1])]
+        except (fm.FrontMatterError, OSError):
+            found.append(f"{ops.PR_DESCRIPTION}: unreadable")
+    for rel, qid in asked:
+        if rel != ops.PR_DESCRIPTION or fm.normalize_qid(qid) not in chosen:  # the notes may hold the choice
+            found.append(f"{rel} {qid}")
     return found
 
 
@@ -370,6 +385,11 @@ def auto_merge(step: Step, a, url: str, wd: Path) -> dict | None:
     if not str(pr).isdigit():
         return {"state": "failed", "detail": f"no PR number in '{url}'"}
     open_q = open_questions(step, wd)
+    if not open_q and step.pr_number and not (wd / ops.PR_DESCRIPTION).is_file():
+        # A review run that kept the PR description: its questions are not re-read here, so do not turn it on.
+        result = {"state": "skipped", "detail": "the PR description was not re-read in this review run"}
+        step.audit("auto_merge", step="finish", pr=pr, **result)
+        return result
     try:
         if open_q:
             if step.pr_number:  # a review run: an earlier run may have turned it on

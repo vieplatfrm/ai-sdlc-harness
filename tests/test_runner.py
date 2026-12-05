@@ -380,6 +380,24 @@ def test_auto_merge_is_off_by_default(env):
     assert "set_auto_merge" not in env["adapter"].names()
 
 
+def test_open_questions_reads_the_pr_description(env, tmp_path):
+    """G55: the dev agent asks in `## Decisions for you` of the PR description, not in its notes."""
+    cfg = hc.load_config(env["repo"])
+    step = rs.Step(cfg=cfg, role="po", pbi=PBI, task=None, pr_number=None, specs_dir=env["repo"],
+                   code_dir=None, audit_dir=None)
+    wd = tmp_path / "wd"
+    out = wd / "specs" / PBI
+    out.mkdir(parents=True)
+    notes = (FIXTURES / "product.md").read_text().split("### Q1.")[0]   # a product file with no question
+    (out / "product.md").write_text(notes)
+    (wd / ".harness").mkdir()
+    (wd / ".harness" / "pr-description.md").write_text(
+        "---\ntemplate: pr-bluf-intent\n---\n## Decisions for you\n### Q2. Which limit?\n\nDefault used: A\n")
+    assert rs.open_questions(step, wd) == [".harness/pr-description.md Q2"]
+    (out / "product.md").write_text(f'---\ndecisions:\n  Q2: "B (reviewer ann, PR #4)"\n---\n{notes}')
+    assert rs.open_questions(step, wd) == []     # a reviewer chose it in the output file
+
+
 def test_auto_merge_waits_for_a_person_when_a_question_is_open(env):
     set_human_merge(env["repo"], "no-open-questions")
     ctx = run_po(env)
