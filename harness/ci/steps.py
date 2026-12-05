@@ -121,7 +121,7 @@ def route_review(cfg: dict, event_name: str, event: dict, lookup=lookup_pr) -> d
         p = event.get("client_payload") or {}
         if not discussion and p.get("state") != "changes_requested":
             return None
-        return _job(p.get("role") or next((r for r in hc.workflow_roles(cfg) if hc.is_code_role(cfg, r)), "dev"), p["pbi"], p.get("task", ""), pr_number=p["pr_number"])
+        return _job(p.get("role") or hc.task_step(cfg) or "", p["pbi"], p.get("task", ""), pr_number=p["pr_number"])
     if (event.get("sender") or {}).get("type") == "Bot":
         return None
     if event_name == "pull_request_review":
@@ -153,11 +153,11 @@ def route_event(cfg: dict, repo: Path, event_name: str, event: dict, push_stale:
     jobs: list[dict] = []
     if event_name == "issues":
         if event.get("action") == "labeled" and (event.get("label") or {}).get("name") == gh.get("trigger_label", "ready"):
-            jobs.append(_job("po", event["issue"]["number"]))
+            jobs.append(_job(hc.first_step(cfg), event["issue"]["number"]))
     elif event_name == "repository_dispatch" and event.get("action") != "harness-review":
         payload = event.get("client_payload") or {}
         if event.get("action") == "harness-pbi-ready":
-            jobs.append(_job("po", payload["pbi"]))
+            jobs.append(_job(hc.first_step(cfg), payload["pbi"]))
         elif event.get("action") == "harness-code-merged":
             from harness.gates.checks.e7_joins import task_deps
             from harness import frontmatter as fm
@@ -165,7 +165,7 @@ def route_event(cfg: dict, repo: Path, event_name: str, event: dict, push_stale:
             plan = gitutil.show(repo, "HEAD", hc.spec_path(pbi, "plan.md")) or ""
             for task, deps in sorted(task_deps(fm.body(plan)).items()):
                 if done and done in deps:
-                    jobs.append(_job("dev", pbi, task))
+                    jobs.append(_job(hc.task_step(cfg), pbi, task))
             for role in hc.roles(cfg):
                 if any(i.kind == "join" for i in hc.role_inputs(cfg, role)):
                     jobs.append(_job(role, pbi))
@@ -221,7 +221,7 @@ def cmd_route(args) -> int:
     jobs = route_event(cfg, Path.cwd(), os.environ.get("GITHUB_EVENT_NAME", ""), event,
                        push_stale=not args.no_push)
     if in_actions() and os.environ.get("GITHUB_EVENT_NAME") in ("issues", "repository_dispatch"):
-        for pbi in sorted({j["pbi"] for j in jobs if j["role"] == "po" and not j.get("pr_number")}):
+        for pbi in sorted({j["pbi"] for j in jobs if j["role"] == hc.first_step(cfg) and not j.get("pr_number")}):
             try:  # G56: a PBI that became ready gets its progress file
                 res = rs.init_pbi(cfg, Path.cwd(), str(pbi))
                 print(f"progress file for PBI #{pbi}: {res['outcome']} {res.get('pr_url', '')}", file=sys.stderr)

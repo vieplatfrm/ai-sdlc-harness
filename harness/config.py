@@ -127,7 +127,37 @@ def load_config(repo_dir: str | Path | None = None, defaults: Path | None = None
         raise ConfigError(
             f"config uses undefined variable(s): {', '.join(sorted(missing))}. "
             f"Set them in the environment (CI) or in {HARNESS_DIR / DOTENV} or <repo>/.env")
+    return resolve(cfg)
+
+
+def resolve(cfg: dict) -> dict:
+    """G59: `roles` in the file are agents (label, agent, model). A workflow is a list of steps. After load,
+    `cfg["roles"]` holds the steps of the active workflow, keyed by step id, so the rest of the harness reads
+    one step the way it read one role. The agent pool stays in `cfg["role_pool"]`."""
+    pool = cfg.get("role_pool") or cfg.get("roles") or {}
+    cfg["role_pool"] = pool
+    wf = (cfg.get("workflows") or {}).get(workflow_name(cfg))
+    if isinstance(wf, dict) and wf.get("steps"):
+        cfg["roles"] = steps_of(cfg, wf)
     return cfg
+
+
+def steps_of(cfg: dict, wf: dict) -> dict[str, dict]:
+    """The steps of one workflow, keyed by id. A step takes label, agent and model from its role."""
+    pool = cfg.get("role_pool") or cfg.get("roles") or {}
+    out: dict[str, dict] = {}
+    for st in wf.get("steps") or []:
+        sid = str(st.get("id") or st.get("role"))
+        entry = dict(pool.get(st.get("role")) or {})
+        entry.update({k: v for k, v in st.items() if k != "id"})
+        entry["step"] = sid
+        out[sid] = entry
+    return out
+
+
+def view(cfg: dict, name: str) -> dict:
+    """cfg as if workflow `name` were the active one."""
+    return {**cfg, "roles": steps_of(cfg, (cfg.get("workflows") or {}).get(name) or {})}
 
 
 # ---------------------------------------------------------------- role helpers
@@ -225,16 +255,23 @@ def spec_path(pbi: Any, name: str) -> str:
     return f"specs/{pbi}/{name}"
 
 
-CODE_READERS = ("sa", "qe2")   # roles that read the code repo without writing it
-
-
 def is_code_role(cfg: dict, role: str) -> bool:
     """A role that writes the code repo (it works on a feature branch and opens a code PR)."""
     return any(o.repo == "code" for o in role_outputs(cfg, role))
 
 
 def needs_code(cfg: dict, role: str) -> bool:
-    return is_code_role(cfg, role) or role in CODE_READERS
+    """A step that writes the code repo, or reads it (`reads_code: true`)."""
+    return is_code_role(cfg, role) or bool(role_cfg(cfg, role).get("reads_code"))
+
+
+def task_step(cfg: dict) -> str | None:
+    """The step that runs once for each task (a code step with `per: task`), if the workflow has one."""
+    return next((r for r in roles(cfg) if role_cfg(cfg, r).get("per") == "task" and is_code_role(cfg, r)), None)
+
+
+def first_step(cfg: dict) -> str | None:
+    return next(iter(roles(cfg)), None)
 
 
 def branch_template(cfg: dict, role: str) -> str:
@@ -261,25 +298,6 @@ def role_for_branch(cfg: dict, branch: str) -> dict | None:
     return None
 
 
-def workflow_roles(cfg: dict) -> list[str]:
-    """Roles of the active workflow, in step order. Roles outside it are not part of any PBI run."""
-    try:
-        return [s["role"] for s in workflow(cfg)["steps"] if s["role"] in (cfg.get("roles") or {})]
-    except ConfigError:
-        return roles(cfg)
-
-
-def _share_workflow(cfg: dict, a: str, b: str) -> bool:
-    """Do two roles meet in one workflow? A role that no workflow names counts as meeting every role."""
-    sets = []
-    for wf in (cfg.get("workflows") or {}).values():
-        sets.append({s.get("role") for s in (wf or {}).get("steps") or []})
-    in_any = lambda r: any(r in st for st in sets)   # noqa: E731
-    if not in_any(a) or not in_any(b):
-        return True
-    return any(a in st and b in st for st in sets)
-
-
 def workflow_name(cfg: dict) -> str:
     return str(cfg.get("workflow") or "sdlc")
 
@@ -297,47 +315,50 @@ def workflow(cfg: dict, name: str | None = None) -> dict:
 
 
 def check_workflow(cfg: dict) -> list[str]:
-    """The workflow must name real roles, need only earlier steps, and keep the order that the role
-    inputs imply (a role cannot start before the role that writes its input)."""
-    try:
-        wf = workflow(cfg)
-    except (ConfigError, ValueError, TypeError) as exc:
-        return [f"workflow: {exc}"]
+    """Each workflow: steps with unique ids, a known role (agent), `needs` that name earlier steps, and an
+    order that keeps every step input after the step that writes it."""
     errors: list[str] = []
-    if wf["max_parallel"] < 1:
-        errors.append("workflows.max_parallel: must be 1 or more")
-    ids: list[str] = []
-    by_role: dict[str, str] = {}
-    for st in wf["steps"]:
-        where = f"workflows.{wf['name']}.steps.{st['id']}"
-        if st["id"] in ids:
-            errors.append(f"{where}: the id is used twice")
-        if st["role"] not in (cfg.get("roles") or {}):
-            errors.append(f"{where}: unknown role '{st['role']}'")
-        elif st["role"] in by_role:
-            errors.append(f"{where}: role '{st['role']}' is also step '{by_role[st['role']]}'")
-        else:
-            by_role[st["role"]] = st["id"]
-        for n in st["needs"]:
-            if n not in ids:
-                errors.append(f"{where}: needs '{n}', which is not an earlier step")
-        ids.append(st["id"])
-    reach: dict[str, set[str]] = {}
-    for st in wf["steps"]:
-        r: set[str] = set()
-        for n in st["needs"]:
-            r |= {n} | reach.get(n, set())
-        reach[st["id"]] = r
-    for st in wf["steps"]:
-        if st["role"] not in (cfg.get("roles") or {}):
-            continue
-        for inp in role_inputs(cfg, st["role"]):
-            name = join_source(inp) if inp.kind == "join" else inp.name if inp.kind == "file" else None
-            producer = producer_of(cfg, name) if name else None
-            step_of = by_role.get(producer or "")
-            if step_of and step_of != st["id"] and step_of not in reach[st["id"]]:
-                errors.append(f"workflows.{wf['name']}.steps.{st['id']}: input '{name}' is written by "
-                              f"step '{step_of}', which this step does not need")
+    pool = cfg.get("role_pool") or cfg.get("roles") or {}
+    flows = cfg.get("workflows") or {}
+    if not flows:
+        return ["workflows: none declared"]
+    if workflow_name(cfg) not in flows:
+        errors.append(f"workflow: '{workflow_name(cfg)}' is not declared under `workflows:`")
+    for name, wf in flows.items():
+        wf = wf or {}
+        try:
+            if int(wf.get("max_parallel", 1)) < 1:
+                errors.append(f"workflows.{name}.max_parallel: must be 1 or more")
+        except (TypeError, ValueError):
+            errors.append(f"workflows.{name}.max_parallel: must be a number")
+        ids: list[str] = []
+        for st in wf.get("steps") or []:
+            sid = str(st.get("id") or "")
+            where = f"workflows.{name}.steps.{sid or '?'}"
+            if not sid:
+                errors.append(f"{where}: a step needs an id")
+            elif sid in ids:
+                errors.append(f"{where}: the id is used twice")
+            if st.get("role") not in pool:
+                errors.append(f"{where}: unknown role '{st.get('role')}'. Known: {', '.join(pool)}")
+            for n in st.get("needs") or []:
+                if str(n) not in ids:
+                    errors.append(f"{where}: needs '{n}', which is not an earlier step")
+            ids.append(sid)
+        v = view(cfg, name)
+        reach: dict[str, set[str]] = {}
+        for st in wf.get("steps") or []:
+            r: set[str] = set()
+            for n in st.get("needs") or []:
+                r |= {str(n)} | reach.get(str(n), set())
+            reach[str(st.get("id"))] = r
+        for sid in roles(v):
+            for inp in role_inputs(v, sid):
+                name_ = join_source(inp) if inp.kind == "join" else inp.name if inp.kind == "file" else None
+                producer = producer_of(v, name_) if name_ else None
+                if producer and producer != sid and producer not in reach.get(sid, set()):
+                    errors.append(f"workflows.{name}.steps.{sid}: input '{name_}' is written by step "
+                                  f"'{producer}', which this step does not need")
     return errors
 
 
@@ -375,59 +396,65 @@ def allowed_write(cfg: dict, role: str, rel_path: str, pbi: Any, task: Any = Non
 
 # ---------------------------------------------------------------- config check
 
-def check_config(cfg: dict) -> list[str]:
-    """Load-time check: finds a broken chain before any run (section 6)."""
+def _check_steps(v: dict, wf: str) -> list[str]:
+    """One workflow (v is cfg with that workflow's steps as `roles`): the chain of files, templates, validators."""
     from harness.validators import REGISTRY  # local import: avoids a cycle
 
     errors: list[str] = []
-    rs = cfg.get("roles")
-    if not isinstance(rs, dict) or not rs:
-        return ["roles: no roles defined"]
-
     produced_before: set[str] = set()
     writers: dict[tuple[str, str], list[str]] = {}
-    for role in rs:
+    if not roles(v):
+        return [f"workflows.{wf}: no steps"]
+    for role in roles(v):
+        where = f"workflows.{wf}.steps.{role}"
         try:
-            inputs = role_inputs(cfg, role)
-            outputs = role_outputs(cfg, role)
+            inputs = role_inputs(v, role)
+            outputs = role_outputs(v, role)
         except ConfigError as exc:
             errors.append(str(exc))
             continue
         if not outputs:
-            errors.append(f"roles.{role}: has no outputs")
+            errors.append(f"{where}: has no outputs")
         for inp in inputs:
             if inp.kind == "pbi":
                 continue
             name = join_source(inp) if inp.kind == "join" else inp.name
             if inp.kind == "join" and name is None:
-                errors.append(f"roles.{role}: unknown join '{inp.join}'")
+                errors.append(f"{where}: unknown join '{inp.join}'")
                 continue
             if name not in produced_before:
-                errors.append(
-                    f"roles.{role}: input '{name}' is not an output of an earlier role")
+                errors.append(f"{where}: input '{name}' is not an output of an earlier step")
         for out in outputs:
             if not out.patterns():
-                errors.append(f"roles.{role}: an output has no path")
+                errors.append(f"{where}: an output has no path")
             for pat in out.patterns():
                 key = (out.repo, pat)
                 for other in writers.get(key, []):
-                    if _share_workflow(cfg, role, other):   # roles of different workflows never run together
-                        errors.append(f"roles.{role}: path '{pat}' is also written by role '{other}'")
+                    errors.append(f"{where}: path '{pat}' is also written by step '{other}'")
                 writers.setdefault(key, []).append(role)
             if out.template and not (HARNESS_DIR / "templates" / f"{out.template}.md").is_file():
-                errors.append(f"roles.{role}: template '{out.template}' not found")
-            for v in out.validators:
-                if v not in REGISTRY:
-                    errors.append(f"roles.{role}: unknown validator '{v}'")
+                errors.append(f"{where}: template '{out.template}' not found")
+            for val in out.validators:
+                if val not in REGISTRY:
+                    errors.append(f"{where}: unknown validator '{val}'")
         for out in outputs:
             for pat in out.patterns():
                 if pat:
                     produced_before.add(Path(pat).name)
-        for rule in role_cfg(cfg, role).get("entry_trace") or []:
+        for rule in role_cfg(v, role).get("entry_trace") or []:
             for key in ("defined_in", "must_appear_in"):
                 if rule.get(key) not in produced_before:
-                    errors.append(f"roles.{role}.entry_trace: '{rule.get(key)}' is not produced "
-                                  "by an earlier role")
+                    errors.append(f"{where}.entry_trace: '{rule.get(key)}' is not produced by an earlier step")
+    return errors
+
+
+def check_config(cfg: dict) -> list[str]:
+    """Load-time check: finds a broken chain before any run (section 6)."""
+    errors: list[str] = []
+    if not isinstance(cfg.get("workflows"), dict) or not cfg["workflows"]:
+        return ["workflows: none declared"]
+    for name in cfg["workflows"]:
+        errors += _check_steps(view(cfg, name), name)
     workspace = (cfg.get("instructions") or {}).get("workspace", WORKSPACE_OPTIONS[0])
     if workspace not in WORKSPACE_OPTIONS:
         errors.append(f"instructions.workspace: '{workspace}' is not one of: {', '.join(WORKSPACE_OPTIONS)}")

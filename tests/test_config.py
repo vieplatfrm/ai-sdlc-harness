@@ -3,33 +3,38 @@ import copy
 from harness import config as hc
 
 
+def raw(cfg, sid, wf="sdlc"):
+    """The step as written in harness.yaml (what config-check validates)."""
+    return next(st for st in cfg["workflows"][wf]["steps"] if st["id"] == sid)
+
+
 def test_default_config_is_valid(cfg):
     assert hc.check_config(cfg) == []
 
 
 def test_config_rejects_input_that_no_role_outputs(cfg):
     bad = copy.deepcopy(cfg)
-    bad["roles"]["sa"]["inputs"] = ["requirements.md", "missing.md"]
+    raw(bad, "solution")["inputs"] = ["requirements.md", "missing.md"]
     errors = hc.check_config(bad)
-    assert any("missing.md" in e and "not an output of an earlier role" in e for e in errors)
+    assert any("missing.md" in e and "not an output of an earlier step" in e for e in errors)
 
 
 def test_config_rejects_input_from_a_later_role(cfg):
     bad = copy.deepcopy(cfg)
-    bad["roles"]["ba"]["inputs"] = ["plan.md"]
+    raw(bad, "requirements")["inputs"] = ["plan.md"]
     assert any("plan.md" in e for e in hc.check_config(bad))
 
 
 def test_config_rejects_two_writers_of_one_path(cfg):
     bad = copy.deepcopy(cfg)
-    bad["roles"]["tl"]["outputs"][0]["path"] = "specs/{pbi}/solution.md"
-    assert any("also written by role 'sa'" in e for e in hc.check_config(bad))
+    raw(bad, "plan")["outputs"][0]["path"] = "specs/{pbi}/solution.md"
+    assert any("also written by step 'solution'" in e for e in hc.check_config(bad))
 
 
 def test_config_rejects_unknown_validator_and_template(cfg):
     bad = copy.deepcopy(cfg)
-    bad["roles"]["po"]["outputs"][0]["validators"] = ["nope"]
-    bad["roles"]["po"]["outputs"][0]["template"] = "nope"
+    raw(bad, "product")["outputs"][0]["validators"] = ["nope"]
+    raw(bad, "product")["outputs"][0]["template"] = "nope"
     errors = hc.check_config(bad)
     assert any("unknown validator 'nope'" in e for e in errors)
     assert any("template 'nope' not found" in e for e in errors)
@@ -45,16 +50,16 @@ def test_overrides_merge_maps_and_replace_lists(tmp_path):
 
 
 def test_path_guard_patterns(cfg):
-    assert hc.allowed_write(cfg, "sa", "specs/123/solution.md", "123")
-    assert hc.allowed_write(cfg, "sa", "specs/123/adr/ADR-02.md", "123")
-    assert not hc.allowed_write(cfg, "sa", "specs/123/plan.md", "123")
-    assert not hc.allowed_write(cfg, "sa", "specs/124/solution.md", "123")
-    assert hc.allowed_write(cfg, "dev", "src/auth/lock.cs", "123", "T-01")
+    assert hc.allowed_write(cfg, "solution", "specs/123/solution.md", "123")
+    assert hc.allowed_write(cfg, "solution", "specs/123/adr/ADR-02.md", "123")
+    assert not hc.allowed_write(cfg, "solution", "specs/123/plan.md", "123")
+    assert not hc.allowed_write(cfg, "solution", "specs/124/solution.md", "123")
+    assert hc.allowed_write(cfg, "implement", "src/auth/lock.cs", "123", "T-01")
 
 
 def test_producers_and_consumers(cfg):
-    assert hc.producer_of(cfg, "plan.md") == "tl"
-    assert set(hc.consumers_of(cfg, "plan.md")) == {"qe1", "dev", "qe2"}
+    assert hc.producer_of(cfg, "plan.md") == "plan"
+    assert set(hc.consumers_of(cfg, "plan.md")) == {"test-spec", "implement", "quality"}
 
 
 def test_variables_from_env_and_dotenv(tmp_path, monkeypatch):
@@ -104,13 +109,13 @@ def test_code_repo_overrides_only_its_own_keys(tmp_path):
 
 def test_the_code_repo_can_let_dev_write_more_files(cfg):
     """G50: the plan asks T-01 to add c8 to package.json, but dev could write only src/** and tests/**."""
-    assert not hc.allowed_write(cfg, "dev", "package.json", "123", "T-01")
+    assert not hc.allowed_write(cfg, "implement", "package.json", "123", "T-01")
     cfg = copy.deepcopy(cfg)
     cfg["instructions"]["extra_write_paths"] = ["package.json", "package-lock.json"]
-    assert hc.allowed_write(cfg, "dev", "package.json", "123", "T-01")
-    assert hc.allowed_write(cfg, "dev", "src/app.js", "123", "T-01")
-    assert not hc.allowed_write(cfg, "dev", "README.md", "123", "T-01")
-    assert not hc.allowed_write(cfg, "sa", "package.json", "123")   # other roles: no change
+    assert hc.allowed_write(cfg, "implement", "package.json", "123", "T-01")
+    assert hc.allowed_write(cfg, "implement", "src/app.js", "123", "T-01")
+    assert not hc.allowed_write(cfg, "implement", "README.md", "123", "T-01")
+    assert not hc.allowed_write(cfg, "solution", "package.json", "123")   # other roles: no change
     assert hc.check_config(cfg) == []
     cfg["instructions"]["extra_write_paths"] = ["../x", "/etc/passwd"]
     assert any("extra_write_paths" in e for e in hc.check_config(cfg))
@@ -133,62 +138,86 @@ def test_review_block_is_defined_once(cfg):
 
 def test_default_workflow_is_valid_and_ordered(cfg):
     wf = hc.workflow(cfg)
-    assert [s["id"] for s in wf["steps"]] == ["po", "ba", "sa", "tl", "qe1", "dev", "qe2"]
+    assert [s["id"] for s in wf["steps"]] == ["product", "requirements", "solution", "plan", "test-spec",
+                                              "implement", "quality"]
+    assert [s["role"] for s in wf["steps"]] == ["po", "ba", "sa", "tl", "qe1", "dev", "qe2"]
     assert hc.check_workflow(cfg) == []
 
 
 def test_workflow_rejects_unknown_role_unearlier_need_and_skipped_input(cfg):
     bad = copy.deepcopy(cfg)
     bad["workflows"]["sdlc"]["steps"].append({"id": "x", "role": "nobody"})
-    bad["workflows"]["sdlc"]["steps"][1]["needs"] = ["qe2"]
+    raw(bad, "requirements")["needs"] = ["quality"]
     errors = hc.check_workflow(bad)
     assert any("unknown role 'nobody'" in e for e in errors)
-    assert any("needs 'qe2', which is not an earlier step" in e for e in errors)
+    assert any("needs 'quality', which is not an earlier step" in e for e in errors)
     skip = copy.deepcopy(cfg)
-    skip["workflows"]["sdlc"]["steps"][2]["needs"] = ["po"]       # sa without ba: it reads requirements.md
-    assert any("'requirements.md' is written by step 'ba'" in e for e in hc.check_workflow(skip))
+    raw(skip, "solution")["needs"] = ["product"]          # solution without requirements: it reads requirements.md
+    assert any("'requirements.md' is written by step 'requirements'" in e for e in hc.check_workflow(skip))
 
 
 def test_workflow_must_be_declared(cfg):
     bad = copy.deepcopy(cfg)
     bad["workflow"] = "nope"
-    assert any("workflow 'nope' is not declared" in e for e in hc.check_config(bad))
+    assert any("'nope' is not declared" in e for e in hc.check_config(bad))
 
 
-def test_lite_workflow_is_valid_and_uses_two_roles(cfg):
-    lite = copy.deepcopy(cfg)
-    lite["workflow"] = "lite"
-    assert hc.check_config(lite) == []
-    assert hc.workflow_roles(lite) == ["po", "pe"]
-    assert hc.workflow_roles(cfg) == ["po", "ba", "sa", "tl", "qe1", "dev", "qe2"]   # the pool holds both
+def test_lite_workflow_is_valid_and_has_its_own_steps(cfg):
+    assert hc.check_config(cfg) == []                       # every workflow is checked, not only the active one
+    assert [s["id"] for s in hc.workflow(cfg, "lite")["steps"]] == ["product", "build"]
+    lite = hc.resolve({**copy.deepcopy(cfg), "workflow": "lite"})
+    assert hc.roles(lite) == ["product", "build"]
+    assert hc.role_cfg(lite, "build")["agent"] == "sdlc-harness:pe"
+    assert hc.roles(cfg) == ["product", "requirements", "solution", "plan", "test-spec", "implement", "quality"]
 
 
-def test_a_code_role_is_found_by_its_outputs_not_its_name(cfg):
-    assert hc.is_code_role(cfg, "dev") and hc.is_code_role(cfg, "pe") and not hc.is_code_role(cfg, "qe2")
-    assert hc.branch_template(cfg, "pe") == "feature/{pbi}"
-    assert hc.role_for_branch(cfg, "feature/7") == {"role": "pe", "pbi": "7", "task": None}
-    assert hc.role_for_branch(cfg, "feature/7-T-02") == {"role": "dev", "pbi": "7", "task": "T-02"}
-    assert hc.role_for_branch(cfg, "spec/7/ba") == {"role": "ba", "pbi": "7", "task": None}
+def test_roles_only_pick_the_agent(cfg):
+    assert set(cfg["role_pool"]["sa"]) == {"label", "agent", "model"}
+    assert hc.role_cfg(cfg, "solution")["agent"] == "sdlc-harness:sa" and hc.role_cfg(cfg, "solution")["model"] == "strong"
+    assert hc.role_cfg(cfg, "solution")["role"] == "sa"
+
+
+def test_a_workflow_does_not_share_steps_with_another(cfg):
+    """Steps are written inline: changing the product step of `lite` leaves `sdlc` alone."""
+    changed = copy.deepcopy(cfg)
+    raw(changed, "product", "lite")["outputs"][0]["path"] = "specs/{pbi}/brief.md"
+    assert hc.workflow(changed)["steps"][0]["id"] == "product"
+    assert raw(changed, "product")["outputs"][0]["path"] == "specs/{pbi}/product.md"
+
+
+def test_a_code_step_is_found_by_its_outputs_not_its_name(cfg):
+    assert hc.is_code_role(cfg, "implement") and not hc.is_code_role(cfg, "quality")
+    assert hc.task_step(cfg) == "implement" and hc.first_step(cfg) == "product"
+    lite = hc.resolve({**copy.deepcopy(cfg), "workflow": "lite"})
+    assert hc.is_code_role(lite, "build") and hc.branch_template(lite, "build") == "feature/{pbi}"
+    assert hc.role_for_branch(lite, "feature/7") == {"role": "build", "pbi": "7", "task": None}
+    assert hc.role_for_branch(cfg, "feature/7-T-02") == {"role": "implement", "pbi": "7", "task": "T-02"}
+    assert hc.role_for_branch(cfg, "spec/7/requirements") == {"role": "requirements", "pbi": "7", "task": None}
     assert hc.role_for_branch(cfg, "main") is None
+    assert hc.needs_code(cfg, "solution") and hc.needs_code(cfg, "quality") and not hc.needs_code(cfg, "plan")
 
 
-def test_two_roles_may_write_one_path_only_when_no_workflow_has_both(cfg):
-    assert hc.check_config(cfg) == []                     # dev and pe both write src/**, in different workflows
+def test_two_steps_may_write_one_path_in_different_workflows_only(cfg):
+    assert hc.check_config(cfg) == []                       # implement and build both write src/**
     bad = copy.deepcopy(cfg)
-    bad["workflows"]["lite"]["steps"].append({"id": "dev", "role": "dev", "needs": ["build"]})
-    assert any("path 'src/**' is also written by role" in e for e in hc.check_config(bad))
+    bad["workflows"]["lite"]["steps"].append(copy.deepcopy(raw(cfg, "implement")))
+    bad["workflows"]["lite"]["steps"][-1]["needs"] = ["build"]
+    assert any("path 'src/**' is also written by step" in e for e in hc.check_config(bad))
 
 
-def test_branch_check_follows_the_role_branch_template(cfg):
+def test_branch_check_follows_the_step_branch_template(cfg):
     from harness.validators.code import check_branch_name
-    assert check_branch_name("feature/7", "pe", "7", None, cfg) == []
-    assert check_branch_name("feature/7-T-01", "pe", "7", None, cfg)
-    assert check_branch_name("feature/7-T-01", "dev", "7", "T-01", cfg) == []
-    assert check_branch_name("feature/7", "dev", "7", "T-01", cfg)
+    lite = hc.resolve({**copy.deepcopy(cfg), "workflow": "lite"})
+    assert check_branch_name("feature/7", "build", "7", None, lite) == []
+    assert check_branch_name("feature/7-T-01", "build", "7", None, lite)
+    assert check_branch_name("feature/7-T-01", "implement", "7", "T-01", cfg) == []
+    assert check_branch_name("feature/7", "implement", "7", "T-01", cfg)
 
 
-def test_the_code_role_pe_gets_the_dev_instructions(cfg):
+def test_the_instructions_follow_the_role_of_the_step(cfg):
     from harness import instructions_loader as il
-    names = {p.name for p in il.select(cfg, "pe")}
-    assert {"conventional.md", "gitflow.md"} <= names and "gherkin.md" in names
-    assert "conventional.md" not in {p.name for p in il.select(cfg, "ba")}
+    names = lambda c, step: {p.name for p in il.select(c, step)}   # noqa: E731
+    assert "conventional.md" in names(cfg, "implement") and "conventional.md" not in names(cfg, "requirements")
+    lite = hc.resolve({**copy.deepcopy(cfg), "workflow": "lite"})
+    assert {"conventional.md", "gitflow.md"} <= names(lite, "build")      # a code step gets the dev instructions
+    assert names(lite, "product") == names(cfg, "product")

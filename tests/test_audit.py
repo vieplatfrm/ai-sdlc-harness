@@ -11,14 +11,14 @@ from tests.conftest import git
 
 def test_hash_chain_valid_and_tamper_detected(tmp_path):
     run = tmp_path / "run1"
-    alog.init_run(run, role="sa", pbi_id="123", harness_version="1.1.0")
+    alog.init_run(run, role="solution", pbi_id="123", harness_version="1.1.0")
     for i in range(3):
         alog.append(run, {"event": "tool_call", "tool": f"T{i}"})
     ok, n, msg, final = alog.verify(run)
     assert ok and n == 3 and len(final) == 64
     lines = (run / "events.jsonl").read_text().splitlines()
     first = json.loads(lines[0])
-    assert first["prev_hash"] == alog.GENESIS and first["role"] == "sa" and first["pbi_id"] == "123"
+    assert first["prev_hash"] == alog.GENESIS and first["role"] == "solution" and first["pbi_id"] == "123"
     for field in alog.FIELDS:
         assert field in first
     # Remove the middle line: the chain breaks.
@@ -40,7 +40,7 @@ def test_secrets_are_masked(tmp_path, monkeypatch):
 
 def _make_run(root, name, events, gate=None, transcript=True):
     run = root / name
-    alog.init_run(run, run_id=name, role="sa", pbi_id="123", harness_version="1.1.0")
+    alog.init_run(run, run_id=name, role="solution", pbi_id="123", harness_version="1.1.0")
     if gate:
         (run / "gate.json").write_text(json.dumps(gate))
     for e in events:

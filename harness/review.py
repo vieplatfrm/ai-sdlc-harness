@@ -190,10 +190,18 @@ def hands_off(reply: dict) -> bool:
 _DEFERS_RE = r"\b(?:chooses?|decides?|selects?|picks?|will (?:choose|decide|select|pick|design|define))\b"
 
 
-def defers_to(body: str, later: list[str]) -> str | None:
-    """G42: the later role that a reply says will choose or decide something, if any."""
-    names = {r.upper(): r for r in later}
-    names.update({"QE": r for r in later if r.startswith("qe")})
+def defers_to(body: str, later: list[str], cfg: dict | None = None) -> str | None:
+    """G42: the later step that a reply says will choose or decide something, if any. People name the role
+    ("the SA chooses"), so a step is found by its id, its role and its label."""
+    names: dict[str, str] = {}
+    for r in later:
+        rc = (cfg or {}).get("roles", {}).get(r) or {}
+        base = str(rc.get("role") or r)
+        for n in (r, base, rc.get("label")):
+            if n:
+                names.setdefault(str(n).upper(), r)
+        if base.startswith("qe"):
+            names.setdefault("QE", r)
     if not names:
         return None
     role_re = re.compile(r"\b(" + "|".join(sorted(map(re.escape, names), key=len, reverse=True)) + r")\b")
@@ -204,11 +212,12 @@ def defers_to(body: str, later: list[str]) -> str | None:
     return None
 
 
-def reply_body(label: str, reply: dict, item: dict, run_id: str, sha: str | None = None) -> str:
+def reply_body(label: str, reply: dict, item: dict, run_id: str, sha: str | None = None,
+               to_label: str | None = None) -> str:
     """The comment the harness posts for one reply."""
     head = f"**{label} agent** ({reply['action']}"
     if reply.get("handoff_id"):   # G42: any reply can hand off
-        head += f" to {str(reply.get('to', '')).upper()}, {reply['handoff_id']}"
+        head += f" to {to_label or str(reply.get('to', '')).upper()}, {reply['handoff_id']}"
     head += f", commit {sha[:7]})" if sha else ")"   # G37: any reply of a run that pushed names the commit
     quote = ""
     if item["kind"] != "thread":  # a PR comment does not sit under the comment it answers
@@ -259,9 +268,10 @@ def check_replies(cfg: dict, review: dict, replies, changed: bool, role: str | N
         from harness import handoffs
         later = handoffs.later_roles(cfg, role) if role else []
         if not hands_off(r):
-            who = defers_to(body, later)
+            who = defers_to(body, later, cfg)
             if who:
-                out.append(f"reply {rid}: it says that the {who.upper()} chooses or decides something. "
+                label = ((cfg.get("roles") or {}).get(who) or {}).get("label") or who.upper()
+                out.append(f"reply {rid}: it says that the {label} chooses or decides something. "
                            f"Pass it on: add 'to': '{who}' and 'request' (one line), and the harness records "
                            "it in handoffs.md. Or remove that sentence (review-reply skill)")
         else:

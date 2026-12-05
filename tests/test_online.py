@@ -35,62 +35,62 @@ def ctx(cfg, repo, role, gh, task=None):
 
 
 def all_roles(repo, merge_role):
-    for r in ("po", "ba", "sa", "tl", "qe1"):
+    for r in ("product", "requirements", "solution", "plan", "test-spec"):
         merge_role(repo, r)
 
 
 def test_e3_needs_green_ci(specs_repo, merge_role, cfg):
-    merge_role(specs_repo, "po")
-    assert e3_validators_green.run(ctx(cfg, specs_repo, "ba", FakeGitHub(ci="success"))).status == "PASS"
-    res = e3_validators_green.run(ctx(cfg, specs_repo, "ba", FakeGitHub(ci="failure")))
+    merge_role(specs_repo, "product")
+    assert e3_validators_green.run(ctx(cfg, specs_repo, "requirements", FakeGitHub(ci="success"))).status == "PASS"
+    res = e3_validators_green.run(ctx(cfg, specs_repo, "requirements", FakeGitHub(ci="failure")))
     assert res.status == "FAIL" and "CI=failure" in res.detail
 
 
 def test_e7_task_dependencies(specs_repo, merge_role, cfg):
     all_roles(specs_repo, merge_role)
-    res = e7_joins.run(ctx(cfg, specs_repo, "dev", FakeGitHub(), task="T-02"))
+    res = e7_joins.run(ctx(cfg, specs_repo, "implement", FakeGitHub(), task="T-02"))
     assert res.status == "FAIL" and "depends on T-01" in res.detail
     gh = FakeGitHub(prs={"feature/123-T-01": [MERGED]})
-    assert e7_joins.run(ctx(cfg, specs_repo, "dev", gh, task="T-02")).status == "PASS"
+    assert e7_joins.run(ctx(cfg, specs_repo, "implement", gh, task="T-02")).status == "PASS"
 
 
 def test_e7_qe2_waits_for_every_task(specs_repo, merge_role, cfg):
     all_roles(specs_repo, merge_role)
     gh = FakeGitHub(prs={"feature/123-T-01": [MERGED], "feature/123-T-02": [OPEN]})
-    res = e7_joins.run(ctx(cfg, specs_repo, "qe2", gh))
+    res = e7_joins.run(ctx(cfg, specs_repo, "quality", gh))
     assert res.status == "FAIL"
     assert "T-02 PR is still open" in res.detail and "T-03 has no merged PR" in res.detail
     gh = FakeGitHub(prs={f"feature/123-T-0{i}": [MERGED] for i in (1, 2, 3)})
-    assert e7_joins.run(ctx(cfg, specs_repo, "qe2", gh)).status == "PASS"
+    assert e7_joins.run(ctx(cfg, specs_repo, "quality", gh)).status == "PASS"
 
 
 def test_e8_one_run_per_pbi_and_role(specs_repo, cfg, monkeypatch):
     monkeypatch.setenv("GITHUB_RUN_ID", "1")
-    gh = FakeGitHub(runs=[{"id": 9, "display_title": "harness pbi-123-qe2"}])
-    res = e8_concurrency.run(ctx(cfg, specs_repo, "qe2", gh))
+    gh = FakeGitHub(runs=[{"id": 9, "display_title": "harness pbi-123-quality"}])
+    res = e8_concurrency.run(ctx(cfg, specs_repo, "quality", gh))
     assert res.status == "FAIL" and "run 9" in res.detail
     monkeypatch.setenv("GITHUB_RUN_ID", "9")   # the run itself does not count
-    assert e8_concurrency.run(ctx(cfg, specs_repo, "qe2", gh)).status == "PASS"
+    assert e8_concurrency.run(ctx(cfg, specs_repo, "quality", gh)).status == "PASS"
 
 
 def test_route_label_review_and_dispatch(specs_repo, merge_role, cfg):
     all_roles(specs_repo, merge_role)
     assert steps.route_event(cfg, specs_repo, "issues", {
         "action": "labeled", "label": {"name": "ready"}, "issue": {"number": 123}}) == [
-        {"role": "po", "pbi": "123", "task": "", "pr_number": ""}]
+        {"role": "product", "pbi": "123", "task": "", "pr_number": ""}]
     assert steps.route_event(cfg, specs_repo, "issues", {
         "action": "labeled", "label": {"name": "bug"}, "issue": {"number": 123}}) == []
     review = {"review": {"state": "changes_requested"},
-              "pull_request": {"number": 45, "head": {"ref": "spec/123/sa"}}}
+              "pull_request": {"number": 45, "head": {"ref": "spec/123/solution"}}}
     assert steps.route_event(cfg, specs_repo, "pull_request_review", review) == [
-        {"role": "sa", "pbi": "123", "task": "", "pr_number": "45"}]
+        {"role": "solution", "pbi": "123", "task": "", "pr_number": "45"}]
     jobs = steps.route_event(cfg, specs_repo, "repository_dispatch", {
         "action": "harness-code-merged", "client_payload": {"pbi": "123", "task": "T-01"}})
-    assert [(j["role"], j["task"]) for j in jobs] == [("dev", "T-02"), ("qe2", "")]
+    assert [(j["role"], j["task"]) for j in jobs] == [("implement", "T-02"), ("quality", "")]
 
 
 def test_route_push_marks_stale_and_reruns(specs_repo, merge_role, cfg):
-    for r in ("po", "ba", "sa"):
+    for r in ("product", "requirements", "solution"):
         merge_role(specs_repo, r)
     before = git(specs_repo, "rev-parse", "HEAD").strip()
     p = specs_repo / "specs" / PBI / "requirements.md"
@@ -99,7 +99,7 @@ def test_route_push_marks_stale_and_reruns(specs_repo, merge_role, cfg):
     jobs = steps.route_event(cfg, specs_repo, "push", {
         "before": before, "after": "HEAD", "head_commit": {"message": "docs(specs): change"}},
         push_stale=False)
-    assert ("sa", "") in [(j["role"], j["task"]) for j in jobs]
+    assert ("solution", "") in [(j["role"], j["task"]) for j in jobs]
     assert "status: stale" in (specs_repo / "specs" / PBI / "solution.md").read_text()
     assert steps.route_event(cfg, specs_repo, "push", {
         "before": before, "after": "HEAD", "head_commit": {"message": steps.STALE_SUBJECT}}) == []
