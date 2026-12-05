@@ -174,7 +174,7 @@ it starts the next step. When a reviewer comments, it starts `harness respond` f
 It stops only when every step is done, a run needs a human or fails, a step is blocked with nothing in review, or
 GitHub does not answer `unknown_retries` times. It creates the progress file when it is missing and does not wait for
 it. Ctrl-C stops it, and the same command continues, because the state is read from GitHub. One watcher runs for each
-PBI. Options: `--once` (one action), `--poll S`, `--no-respond`, `--dry-run` (print the plan and the commands).
+PBI. Options: `--once` (one action), `--poll S`, `--no-respond`, `--dry-run` (print the plan and the commands). When every step is done it also sets the issue to Done (`harness complete --pbi N` does the same by hand).
 `harness orchestrate --pbi N --chat` opens the `orchestrator` agent in Claude (the plugin comes from your checkout;
 plain `claude --agent sdlc-harness:orchestrator` works only after `claude plugin install sdlc-harness@sdlc-harness
 --scope project`). The agent runs what `harness plan` printed, one command at a time, and stops when a person must

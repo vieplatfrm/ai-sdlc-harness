@@ -107,6 +107,20 @@ def _set_status(cfg: dict, pbi: str, state: str, step: str) -> None:
         print(f"warning: cannot set the Project status: {exc}", file=sys.stderr)
 
 
+def complete_pbi(cfg: dict, pbi: str, a=None) -> dict:
+    """Every step is merged (G64): Project status Done, and the labels of a running PBI off the issue: the
+    trigger label, waiting, needs-human, stale. A label that is not on the issue is not an error."""
+    a = a or adapter(cfg)
+    labels = _labels(cfg)
+    gh = (cfg.get("pbi") or {}).get("github") or {}
+    names = [gh.get("trigger_label", "ready"), labels.get("waiting", "harness:waiting"),
+             labels.get("needs_human", "needs-human"), labels.get("stale", "harness:stale")]
+    for name in names:
+        a.set_label(pbi, name, on=False)
+    _set_status(cfg, pbi, "done", "")
+    return {"outcome": "completed", "labels_removed": names}
+
+
 def _labels(cfg: dict) -> dict:
     return ((cfg.get("pbi") or {}).get("github") or {}).get("labels") or {}
 
@@ -185,6 +199,7 @@ def prepare(step: Step, checkout: bool = True) -> str:
     item = a.get_item(step.pbi)
     (hdir / "pbi.json").write_text(json.dumps(item, indent=2), encoding="utf-8")
     a.set_label(step.pbi, _labels(step.cfg).get("waiting", "harness:waiting"), on=False)
+    a.set_label(step.pbi, _labels(step.cfg).get("needs_human", "needs-human"), on=False)  # G64: a run is going on
     _set_status(step.cfg, step.pbi, "in_progress", step.label())
     step.audit("run_started", step="prepare", result=branch)
     return branch

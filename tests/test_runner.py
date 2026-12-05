@@ -669,3 +669,25 @@ def test_every_agent_of_the_workflows_exists(cfg):
         name = rc["agent"].split(":", 1)[1]
         assert (runner.HARNESS_HOME / "agents" / f"{name}.md").is_file(), role
     assert (runner.HARNESS_HOME / "agents" / "orchestrator.md").is_file()
+
+
+# ---------------------------------------------------------------- a finished PBI (G64)
+
+def test_complete_sets_done_and_takes_the_running_labels_off(env):
+    result = rs.complete_pbi(hc.load_config(env["repo"]), PBI)
+    calls = env["adapter"].calls
+    assert ("set_status", "done", "") in calls
+    off = {c[1] for c in calls if c[0] == "set_label" and c[2] is False}
+    assert off == {"ready", "harness:waiting", "needs-human", "harness:stale"} == set(result["labels_removed"])
+
+
+def test_complete_refuses_a_pbi_that_is_not_done(env, capsys):
+    with pytest.raises(runner.UsageError, match="is not done"):
+        runner.cmd_complete(argparse.Namespace(pbi=PBI, repo=str(env["repo"]), code_dir=None))
+    assert "set_status" not in env["adapter"].names()
+
+
+def test_a_new_run_takes_a_stale_needs_human_label_off(env):
+    """G64: PBI 1 kept `needs-human` from a failed run, after its later runs passed."""
+    assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    assert ("set_label", "needs-human", False) in env["adapter"].calls
