@@ -44,8 +44,17 @@ class Run:
         """True for an agent run of a role. False for a human session."""
         return bool(self.role)
 
+    def is_code_role(self) -> bool:
+        """True for a role that writes the code repo (dev, or any role with a `repo: code` output)."""
+        if not self.role:
+            return False
+        try:
+            return hc.is_code_role(load_cfg(self), self.role)
+        except Exception:  # a broken config must not hide the guard: keep the original rule
+            return self.role == "dev"
+
     def work_root(self) -> Path:
-        return self.code_dir if self.role == "dev" and self.code_dir else (self.specs_dir or self.cwd)
+        return self.code_dir if self.is_code_role() and self.code_dir else (self.specs_dir or self.cwd)
 
 
 def read_input() -> dict:

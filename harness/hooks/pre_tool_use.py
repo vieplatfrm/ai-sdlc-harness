@@ -236,11 +236,11 @@ def check_git(toks: list[str], cmd: str, run: common.Run, cfg: dict) -> str | No
     if sub == "commit":
         if any(t in ("--no-verify", "-n") for t in toks):
             return "--no-verify is blocked"
-        if run.role != "dev":
+        if not run.is_code_role():
             return "spec roles do not commit. The workflow commits your outputs"
         cwd = run.code_dir or run.cwd
         branch = gitutil.current_branch(cwd)
-        problems = check_branch_name(branch, run.role, run.pbi, run.task)
+        problems = check_branch_name(branch, run.role, run.pbi, run.task, cfg)
         msg = commit_message(cmd, toks, cwd)
         if msg is None:
             problems.append("give the message with -m or -F so the commit guard can check it")

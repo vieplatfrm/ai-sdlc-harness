@@ -23,7 +23,6 @@ from harness import gitutil, handoffs, progress, review
 from harness.audit import log as alog
 from harness.gates import ops
 
-NEEDS_CODE = {"sa", "dev", "qe2"}
 BOT_NAME = "sdlc-harness[bot]"
 BOT_EMAIL = "sdlc-harness[bot]@users.noreply.github.com"
 
@@ -46,18 +45,18 @@ class Step:
 
     @property
     def work_dir(self) -> Path:
-        if self.role == "dev":
+        if hc.is_code_role(self.cfg, self.role):
             if not self.code_dir:
-                raise StageError("the dev role needs the code repo: give --code-dir or set HARNESS_CODE_DIR")
+                raise StageError(f"the {self.role} role needs the code repo: give --code-dir or set HARNESS_CODE_DIR")
             return self.code_dir
         return self.specs_dir
 
     def branches(self) -> tuple[str, str]:
         """(work branch, base branch)."""
         repos = self.cfg.get("repos") or {}
-        if self.role == "dev":
-            tpl = next((o.branch for o in hc.role_outputs(self.cfg, "dev") if o.branch), "feature/{pbi}-{task}")
-            return hc.expand(tpl, self.pbi, self.task), repos.get("code_default_branch", "develop")
+        if hc.is_code_role(self.cfg, self.role):
+            return (hc.expand(hc.branch_template(self.cfg, self.role), self.pbi, self.task),
+                    repos.get("code_default_branch", "develop"))
         return f"spec/{self.pbi}/{self.role}", repos.get("specs_default_branch", "main")
 
     def label(self) -> str:
@@ -193,7 +192,7 @@ def prepare(step: Step, checkout: bool = True) -> str:
 
 def pr_repo(step: Step) -> str:
     repos = step.cfg.get("repos") or {}
-    return repos.get("code") if step.role == "dev" else repos.get("specs")
+    return repos.get("code") if hc.is_code_role(step.cfg, step.role) else repos.get("specs")
 
 
 def load_review(step: Step, a=None) -> str | None:
@@ -299,7 +298,7 @@ def record_handoffs(step: Step, rv: dict | None, answers) -> dict[str, str]:
     """G41: add the agent's handoffs (action `handoff`, or `to`/`request` on any reply, G42) to handoffs.md, and write its answers to the open
     handoffs. Returns {review item id: handoff id}."""
     out: dict[str, str] = {}
-    if step.role == "dev":
+    if hc.is_code_role(step.cfg, step.role):
         return out
     items = {i["id"]: i for i in (rv or {}).get("items") or []}
     for r in (review.read_replies(step.work_dir) or []) if rv else []:
@@ -428,8 +427,9 @@ def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = 
         step.audit("reviewer_decision", step="finish", item=c["qid"], result=c["option"], author=c["author"])
 
     # The final exit gate runs here again, outside the agent (P11).
-    reports = ops.exit_gate(step.cfg, step.role, step.pbi, sd if step.role != "dev" else wd, task=step.task,
-                            code_repo=step.code_dir, base=f"origin/{base}" if step.role == "dev" else None,
+    code_role = hc.is_code_role(step.cfg, step.role)
+    reports = ops.exit_gate(step.cfg, step.role, step.pbi, wd if code_role else sd, task=step.task,
+                            code_repo=step.code_dir, base=f"origin/{base}" if code_role else None,
                             head="HEAD")
     problems = [f"{r.path}: {f}" for r in reports for f in r.findings if f.severity == "error"]
     pr_desc = wd / ops.PR_DESCRIPTION
@@ -438,14 +438,14 @@ def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = 
     if rv:
         problems += review.check_replies(step.cfg, rv, review.read_replies(wd),
                                          review.outputs_changed(wd, rv.get("head_sha", "")), role=step.role)
-    open_h = handoffs.open_for(wd, step.pbi, step.role) if step.role != "dev" else []
+    open_h = [] if code_role else handoffs.open_for(wd, step.pbi, step.role)
     answers = handoffs.read_answers(wd)
     problems += handoffs.check_answers(step.cfg, open_h, answers)
     if problems:
         return needs_human(step, "Exit validators failed:\n- " + "\n- ".join(problems[:30]))
     handoff_ids = record_handoffs(step, rv, answers)
 
-    if step.role != "dev":  # spec roles: the harness commits the outputs, not the agent
+    if not code_role:  # spec roles: the harness commits the outputs, not the agent
         paths = []
         for out in hc.role_outputs(step.cfg, step.role):
             for pat in out.patterns():

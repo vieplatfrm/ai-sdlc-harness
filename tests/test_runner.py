@@ -447,6 +447,23 @@ def test_plan_command_runs(env, capsys):
     assert out["workflow"] == "sdlc" and out["next"][0]["command"] == f"harness run --role po --pbi {PBI}"
 
 
+def test_lite_workflow_lists_two_steps_and_runs_pe_after_po(env, merge_role, capsys):
+    (env["repo"] / "harness-overrides.yaml").write_text("workflow: lite\n")
+    git(env["repo"], "add", "harness-overrides.yaml")
+    git(env["repo"], "commit", "-q", "-m", "chore: lite workflow")
+    git(env["repo"], "push", "-q", "origin", "main")
+    args = ["--pbi", PBI, "--repo", str(env["repo"]), "--offline"]
+    assert runner.main(["status", *args]) == 0
+    out = capsys.readouterr().out
+    roles = [ln.split()[0] for ln in out.splitlines()[2:] if ln.strip() and not ln.startswith("next")]
+    assert roles == ["po", "pe"]
+    merge_role(env["repo"], "po")
+    git(env["repo"], "push", "-q", "origin", "main")
+    git(env["repo"], "fetch", "-q", "origin")
+    assert runner.main(["next", *args]) == 0
+    assert capsys.readouterr().out.strip() == f"harness run --role pe --pbi {PBI}"      # no --task: pe runs per PBI
+
+
 # ---------------------------------------------------------------- review.human_merge
 
 def set_human_merge(repo: Path, mode: str, extra: str = "") -> None:

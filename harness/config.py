@@ -225,6 +225,61 @@ def spec_path(pbi: Any, name: str) -> str:
     return f"specs/{pbi}/{name}"
 
 
+CODE_READERS = ("sa", "qe2")   # roles that read the code repo without writing it
+
+
+def is_code_role(cfg: dict, role: str) -> bool:
+    """A role that writes the code repo (it works on a feature branch and opens a code PR)."""
+    return any(o.repo == "code" for o in role_outputs(cfg, role))
+
+
+def needs_code(cfg: dict, role: str) -> bool:
+    return is_code_role(cfg, role) or role in CODE_READERS
+
+
+def branch_template(cfg: dict, role: str) -> str:
+    """The work branch of a code role: the `branch` of its outputs, else feature/{pbi}[-{task}]."""
+    tpl = next((o.branch for o in role_outputs(cfg, role) if o.branch), None)
+    return tpl or ("feature/{pbi}-{task}" if role_cfg(cfg, role).get("per") == "task" else "feature/{pbi}")
+
+
+def role_for_branch(cfg: dict, branch: str) -> dict | None:
+    """Which harness step owns a PR branch: spec/<pbi>/<role>, or the branch of a code role.
+    Returns {role, pbi, task}, or None."""
+    import re
+    m = re.fullmatch(r"spec/(?P<pbi>[\w.-]+)/(?P<role>[\w-]+)", branch)
+    if m:
+        return {"role": m.group("role"), "pbi": m.group("pbi"), "task": None}
+    for role in roles(cfg):
+        if not is_code_role(cfg, role):
+            continue
+        rx = re.escape(branch_template(cfg, role)).replace(r"\{pbi\}", r"(?P<pbi>[\w.]+)") \
+            .replace(r"\{task\}", r"(?P<task>T-?\d+)")
+        m = re.fullmatch(rx, branch)
+        if m:
+            return {"role": role, "pbi": m.group("pbi"), "task": m.groupdict().get("task")}
+    return None
+
+
+def workflow_roles(cfg: dict) -> list[str]:
+    """Roles of the active workflow, in step order. Roles outside it are not part of any PBI run."""
+    try:
+        return [s["role"] for s in workflow(cfg)["steps"] if s["role"] in (cfg.get("roles") or {})]
+    except ConfigError:
+        return roles(cfg)
+
+
+def _share_workflow(cfg: dict, a: str, b: str) -> bool:
+    """Do two roles meet in one workflow? A role that no workflow names counts as meeting every role."""
+    sets = []
+    for wf in (cfg.get("workflows") or {}).values():
+        sets.append({s.get("role") for s in (wf or {}).get("steps") or []})
+    in_any = lambda r: any(r in st for st in sets)   # noqa: E731
+    if not in_any(a) or not in_any(b):
+        return True
+    return any(a in st and b in st for st in sets)
+
+
 def workflow_name(cfg: dict) -> str:
     return str(cfg.get("workflow") or "sdlc")
 
@@ -330,7 +385,7 @@ def check_config(cfg: dict) -> list[str]:
         return ["roles: no roles defined"]
 
     produced_before: set[str] = set()
-    writers: dict[tuple[str, str], str] = {}
+    writers: dict[tuple[str, str], list[str]] = {}
     for role in rs:
         try:
             inputs = role_inputs(cfg, role)
@@ -355,10 +410,10 @@ def check_config(cfg: dict) -> list[str]:
                 errors.append(f"roles.{role}: an output has no path")
             for pat in out.patterns():
                 key = (out.repo, pat)
-                if key in writers:
-                    errors.append(
-                        f"roles.{role}: path '{pat}' is also written by role '{writers[key]}'")
-                writers[key] = role
+                for other in writers.get(key, []):
+                    if _share_workflow(cfg, role, other):   # roles of different workflows never run together
+                        errors.append(f"roles.{role}: path '{pat}' is also written by role '{other}'")
+                writers.setdefault(key, []).append(role)
             if out.template and not (HARNESS_DIR / "templates" / f"{out.template}.md").is_file():
                 errors.append(f"roles.{role}: template '{out.template}' not found")
             for v in out.validators:

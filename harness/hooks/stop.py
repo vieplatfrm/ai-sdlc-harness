@@ -54,7 +54,7 @@ def check(run: common.Run, cfg: dict) -> list[str]:
     if rv:  # a review run: one reply per open item; the PR description is optional
         lines += review.check_replies(cfg, rv, review.read_replies(root),
                                       review.outputs_changed(root, rv.get("head_sha", "")), role=run.role)
-    if run.role != "dev":  # G41: answer every open handoff to this role
+    if not run.is_code_role():  # G41: answer every open handoff to this role
         lines += handoffs.check_answers(cfg, handoffs.open_for(root, run.pbi, run.role), handoffs.read_answers(root))
     if not pr.is_file():
         if not rv:

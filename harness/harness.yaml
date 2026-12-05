@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.8.0
+harness_version: 1.9.0
 template_version: 1.1.0
 
 pbi:
@@ -68,7 +68,8 @@ network:
   allow_during_render:
     - esm.sh
 
-workflow: sdlc                       # the workflow a PBI follows (a key of `workflows`)
+workflow: sdlc                       # the workflow a PBI follows (a key of `workflows`). Set `workflow: lite` for the small one.
+                                     # `roles` below is the pool of roles. A workflow uses the ones its steps name.
 
 workflows:
   sdlc:
@@ -101,6 +102,17 @@ workflows:
         role: qe2
         needs:
           - dev                      # every dev task is merged
+
+  lite:
+    description: Two roles. The PO writes the product file. The PE designs, builds and tests it in one code PR.
+    max_parallel: 1
+    steps:
+      - id: po
+        role: po
+      - id: build
+        role: pe
+        needs:
+          - po
 
 roles:
   po:
@@ -255,6 +267,27 @@ roles:
           - ste
           - budget
           - trace
+
+  pe:                                # workflow `lite`: design, code and tests for a whole PBI in one code PR
+    label: PE
+    model: standard
+    inputs:
+      - product.md
+    outputs:
+      - repo: code
+        branch: feature/{pbi}
+        paths:
+          - src/**
+          - tests/**
+        validators:
+          - commits
+          - lint
+          - tests
+      - repo: code
+        path: docs/engineering/{pbi}.md
+        template: engineering-notes
+        validators:
+          - template
 
 # Rules for the `trace` validator (P13).
 trace:

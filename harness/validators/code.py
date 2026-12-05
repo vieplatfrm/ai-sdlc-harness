@@ -6,6 +6,7 @@ import re
 import shlex
 import subprocess
 
+from harness import config as hc
 from harness import gitutil
 from harness import markdown as md
 from harness.validators import WARN, Context, Finding, validator
@@ -44,11 +45,15 @@ def check_commit_message(msg: str, cfg: dict, need_refs: bool = True) -> list[st
     return problems
 
 
-def check_branch_name(branch: str, role: str | None = None, pbi=None, task=None) -> list[str]:
+def check_branch_name(branch: str, role: str | None = None, pbi=None, task=None, cfg: dict | None = None) -> list[str]:
     """Branch guard (git flow boundary, section 7)."""
     if branch in PROTECTED_BRANCHES or branch.startswith(PROTECTED_PREFIXES):
         return [f"commits on '{branch}' are not allowed. Humans own it"]
-    if role == "dev":
+    code = (role == "dev") if cfg is None or not role else hc.is_code_role(cfg, role)
+    if code:
+        if cfg is not None and role and pbi:
+            want = hc.expand(hc.branch_template(cfg, role), pbi, task)
+            return [] if branch == want else [f"branch must be '{want}', not '{branch}'"]
         if pbi and task:
             want = f"feature/{pbi}-{task}"
             return [] if branch == want else [f"branch must be '{want}', not '{branch}'"]
@@ -114,7 +119,7 @@ def check_commits(ctx: Context) -> list[Finding]:
         branch = ctx.head
     else:
         branch = gitutil.current_branch(repo)
-    for p in check_branch_name(branch, "dev", ctx.pbi, ctx.task):
+    for p in check_branch_name(branch, ctx.role or "dev", ctx.pbi, ctx.task, ctx.cfg):
         out.append(Finding(v, p))
     return out
 
