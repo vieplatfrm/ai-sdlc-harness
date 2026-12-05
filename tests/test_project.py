@@ -167,7 +167,7 @@ def test_the_pseudo_pbi_is_the_project_issue(cfg):
 def test_the_project_issue_must_be_configured(cfg):
     cfg = copy.deepcopy(cfg)
     cfg["pbi"]["github"]["issue_repo"] = "org/repo"
-    with pytest.raises(RuntimeError, match="project.issue"):
+    with pytest.raises(RuntimeError, match="harness project init"):
         GitHubAdapter(cfg, FakeGH()).get_item("_project")
 
 
@@ -207,6 +207,9 @@ def test_the_entry_gate_reads_the_project_issue(cfg):
             self.asked.append(number)
             return {"state": "open", "labels": [{"name": "ready"}]}
 
+        def get(self, path, **params):
+            return []
+
     cfg = hc.for_pbi(copy.deepcopy(cfg), hc.PROJECT)
     cfg["pbi"]["github"]["issue_repo"] = "org/repo"
     base = dict(cfg=cfg, role="brief", pbi=hc.PROJECT, repo=None, ref="main", offline=False)
@@ -217,7 +220,7 @@ def test_the_entry_gate_reads_the_project_issue(cfg):
         return GateContext(**{**base, "cfg": c, "github": GH()})
 
     missing = e1_exists.run(ctx({"issue": None}))
-    assert missing.status == "FAIL" and "project.issue" in missing.detail
+    assert missing.status == "FAIL" and "harness project init" in missing.detail
     with_issue = ctx({"issue": 3})
     assert e1_exists.run(with_issue).status == "PASS" and with_issue.github.asked == [3]
 
@@ -273,3 +276,105 @@ def test_the_template_and_the_agent_ask_for_the_mission_and_the_reasons():
     assert "## Mission" in template and "Why the default:" in template and "## Open questions" in template
     agent = (root / "agents" / "po-brief.md").read_text()
     assert "mission" in agent.lower() and "Why the default" in agent and "Cite the question" in agent
+
+
+# ---------------------------------------------------------------- harness project init (G68)
+
+MISSION = "Build an ecommerce website MVP this quarter to boost up sales traffic."
+
+
+def test_the_mission_becomes_the_title_and_the_body_of_the_project_issue():
+    from harness import projectissue as pi
+    assert pi.title_of(MISSION) == "Project: Build an ecommerce website MVP this quarter to boost up sales traffic"
+    assert pi.title_of("x" * 200).endswith("…") and len(pi.title_of("x" * 200)) <= len("Project: ") + 80
+    body = pi.body_of(MISSION + "\nMore detail.")
+    assert body.startswith("## Mission") and "More detail." in body and body.rstrip().endswith(pi.MARKER)
+
+
+def test_the_project_issue_is_found_by_its_marker_and_the_oldest_wins(cfg):
+    from harness import projectissue as pi
+
+    class GH:
+        def get(self, path, **params):
+            return [{"number": 9, "body": f"b {pi.MARKER}"}, {"number": 4, "body": f"a {pi.MARKER}"},
+                    {"number": 6, "body": "other"}, {"number": 3, "body": pi.MARKER, "pull_request": {}}]
+
+    cfg = copy.deepcopy(cfg)
+    cfg["pbi"]["github"]["issue_repo"] = "org/never-cached"
+    assert pi.number(cfg, GH()) == 4
+    cfg["project"] = {"issue": 12}
+    assert pi.number(cfg, GH()) == 12            # the configuration wins
+    assert pi.number({"pbi": {"github": {"issue_repo": "org/none"}}}, type("E", (), {"get": lambda *a, **k: []})()) is None
+
+
+class InitAdapter:
+    def __init__(self, existing=None):
+        self.created, self.gh = [], object()
+        self.existing = existing
+
+    def create_item(self, title, body, labels=None):
+        self.created.append((title, body, labels))
+        return {"number": 21, "url": "https://example.invalid/21"}
+
+
+def init_args(**kw):
+    base = dict(mission=MISSION, file=None, repo=".", no_run=False, poll=0, no_respond=False, dry_run=False)
+    return argparse.Namespace(**{**base, **kw})
+
+
+@pytest.fixture
+def init_env(specs_repo, monkeypatch):
+    from harness import projectissue as pi
+    pi._FOUND.clear()
+    adapter = InitAdapter()
+    monkeypatch.setattr(rs, "adapter", lambda cfg: adapter)
+    started = []
+    monkeypatch.setattr(runner, "cmd_orchestrate", lambda a: started.append(a) or 0)
+    monkeypatch.setattr(pi, "number", lambda cfg, gh: pi._FOUND.get("existing"))
+    return {"repo": specs_repo, "adapter": adapter, "started": started, "pi": pi}
+
+
+def test_project_init_opens_the_issue_with_the_trigger_label_and_starts_the_workflow(init_env):
+    e = init_env
+    assert runner.cmd_project_init(init_args(repo=str(e["repo"]))) == 0
+    (title, body, labels), = e["adapter"].created
+    assert labels == ["ready"] and title.startswith("Project: Build an ecommerce") and e["pi"].MARKER in body
+    (started,) = e["started"]
+    assert started.project is True and started.pbi is None and started.chat is False and started.dry_run is False
+
+
+def test_project_init_with_no_run_only_opens_the_issue(init_env, capsys):
+    e = init_env
+    runner.cmd_project_init(init_args(repo=str(e["repo"]), no_run=True))
+    assert len(e["adapter"].created) == 1 and e["started"] == []
+    assert "harness orchestrate --project" in capsys.readouterr().out
+
+
+def test_project_init_on_an_existing_project_continues_it_and_opens_no_second_issue(init_env, capsys):
+    e = init_env
+    e["pi"]._FOUND["existing"] = 5
+    runner.cmd_project_init(init_args(repo=str(e["repo"])))
+    assert e["adapter"].created == [] and len(e["started"]) == 1
+    assert "The project issue exists: #5" in capsys.readouterr().out
+
+
+def test_project_init_dry_run_opens_nothing(init_env, capsys):
+    e = init_env
+    assert runner.cmd_project_init(init_args(repo=str(e["repo"]), dry_run=True)) == 0
+    out = capsys.readouterr().out
+    assert "would open the project issue" in out and e["adapter"].created == [] and e["started"] == []
+
+
+def test_project_init_needs_a_mission_and_reads_a_file(init_env, tmp_path):
+    e = init_env
+    with pytest.raises(runner.UsageError, match="give the mission"):
+        runner.cmd_project_init(init_args(repo=str(e["repo"]), mission=None))
+    f = tmp_path / "mission.txt"
+    f.write_text("Sell books online.\nFor students.\n")
+    runner.cmd_project_init(init_args(repo=str(e["repo"]), mission=None, file=str(f), no_run=True))
+    assert "For students." in e["adapter"].created[0][1]
+
+
+def test_the_cli_parses_project_init():
+    args = runner.build_parser().parse_args(["project", "init", MISSION, "--no-run"])
+    assert args.fn is runner.cmd_project_init and args.mission == MISSION and args.no_run is True

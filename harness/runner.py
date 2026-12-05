@@ -864,6 +864,48 @@ def cmd_orchestrate(args) -> int:
     return result["code"]
 
 
+def _mission_of(args) -> str:
+    if args.file:
+        text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+    else:
+        text = args.mission or ""
+    text = text.strip()
+    if not text:
+        raise UsageError('give the mission: harness project init "<what the business wants>" (or --file FILE, or - for stdin)')
+    return text
+
+
+def cmd_project_init(args) -> int:
+    """Start a project from a high-level mission (G68): open the project issue, then run the project workflow
+    (the PO clarifies the mission through open questions and writes the brief)."""
+    from harness import projectissue
+
+    specs_dir = _specs_dir(args)
+    cfg = hc.load_config(specs_dir)
+    if not hc.project_workflow_name(cfg):
+        raise UsageError("no workflow has `scope: project`")
+    mission = _mission_of(args)
+    labels = [((cfg.get("pbi") or {}).get("github") or {}).get("trigger_label", "ready")]
+    title, body = projectissue.title_of(mission), projectissue.body_of(mission)
+    if args.dry_run:
+        say(f"would open the project issue in {cfg['pbi']['github']['issue_repo']} (labels: {', '.join(labels)})\n"
+            f"title: {title}\n\n{body}")
+        return EXIT_OK
+    a = rs.adapter(cfg)
+    existing = projectissue.number(cfg, getattr(a, "gh", None))
+    if existing:
+        say(f"The project issue exists: #{existing}. The mission you gave is not used; continuing that project.")
+    else:
+        made = a.create_item(title, body, labels)
+        projectissue._FOUND[cfg["pbi"]["github"]["issue_repo"]] = made["number"]
+        say(f"project issue #{made['number']}: {made['url']}")
+    if args.no_run:
+        say("Start the project workflow with: harness orchestrate --project")
+        return EXIT_OK
+    return cmd_orchestrate(argparse.Namespace(repo=args.repo, pbi=None, project=True, chat=False, poll=args.poll,
+                                              once=False, no_respond=args.no_respond, dry_run=False))
+
+
 def cmd_plan(args) -> int:
     """What to do next for a PBI: the declared workflow, the live state and the progress file (G57)."""
     specs_dir = _specs_dir(args)
@@ -1056,6 +1098,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--no-respond", action="store_true", help="do not answer review comments")
     sp.add_argument("--dry-run", action="store_true", help="print what would run (or the Claude command with --chat)")
     sp.set_defaults(fn=cmd_orchestrate)
+
+    sp = sub.add_parser("project", help="the project workflow: start it from a mission")
+    psub = sp.add_subparsers(dest="project_cmd", required=True)
+    pi = psub.add_parser("init", help="open the project issue from a high-level mission and run the project workflow")
+    pi.add_argument("mission", nargs="?", help="what the business wants, in a sentence or a paragraph")
+    pi.add_argument("--file", help="read the mission from a file (- for stdin)")
+    pi.add_argument("--repo", default=".")
+    pi.add_argument("--no-run", action="store_true", help="only open the issue; run `harness orchestrate --project` later")
+    pi.add_argument("--poll", type=int, default=0, metavar="SECONDS")
+    pi.add_argument("--no-respond", action="store_true")
+    pi.add_argument("--dry-run", action="store_true", help="print the issue that would be opened")
+    pi.set_defaults(fn=cmd_project_init)
 
     sp = sub.add_parser("plan", help="what to do next for a PBI (workflow, live state, progress file)")
     sp.add_argument("--repo", default=".")
