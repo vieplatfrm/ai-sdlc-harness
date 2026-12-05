@@ -8,7 +8,10 @@ Output: `next` (steps to run now), `waiting` (steps in review: a person must mer
 """
 from __future__ import annotations
 
+import os
 import re
+import time
+from pathlib import Path
 
 from harness import config as hc
 from harness import progress
@@ -45,8 +48,10 @@ def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd) -> 
     for r in in_review:
         n = progress.state_of(r)[1]
         pr = (r.get("pr") or "").split()[0]
-        waiting.append({"step": step_name(cfg, r), "pr": pr,
-                        "what": ("answer the review comments: " + run_cmd(pbi, r)) if r["gate"].startswith("in review:")
+        comments = r["gate"].startswith("in review:")
+        waiting.append({"step": step_name(cfg, r), "pr": pr, "role": r["role"], "task": r.get("task"),
+                        "comments": comments, "code": bool(r.get("code")),
+                        "what": ("answer the review comments: " + run_cmd(pbi, r)) if comments
                         else "review and merge the PR", "detail": n})
     record = read_record(record_text)
     drift = []
@@ -59,7 +64,8 @@ def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd) -> 
     blocked = [r for r in rows if progress.state_of(r)[0] in ("waiting", "unknown")]
     done = all(progress.state_of(r)[0] == "done" for r in rows)
     return {"pbi": str(pbi), "workflow": wf["name"], "done": done, "next": nxt, "waiting": waiting,
-            "blocked": [{"step": step_name(cfg, r), "why": progress.state_of(r)[1]} for r in blocked],
+            "blocked": [{"step": step_name(cfg, r), "why": progress.state_of(r)[1],
+                         "unknown": progress.state_of(r)[0] == "unknown"} for r in blocked],
             "drift": drift, "progress_file": "present" if record_text else "missing"}
 
 
@@ -79,3 +85,117 @@ def render(p: dict) -> str:
         why = "; ".join(f"{b['step']}: {b['why']}" for b in p["blocked"][:4])
         lines.append("Nothing can run now." + (f" {why}" if why else ""))
     return "\n".join(lines)
+
+
+
+# ---------------------------------------------------------------- watch loop (G62)
+
+class Busy(RuntimeError):
+    """Another watcher runs for this PBI."""
+
+
+class Lock:
+    """One watcher per PBI: a pid file. A pid that no longer runs is taken over."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            try:
+                pid = int(self.path.read_text().strip())
+                os.kill(pid, 0)
+            except (ValueError, ProcessLookupError):
+                pass  # empty file or a dead pid: stale
+            else:
+                raise Busy(f"another watcher runs for this PBI (pid {pid}); stop it, or remove {self.path}")
+        self.path.write_text(str(os.getpid()))
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self.path.read_text().strip() == str(os.getpid()):
+                self.path.unlink()
+        except OSError:
+            pass
+
+
+def _line(p: dict) -> str:
+    """One line that says where the PBI waits. The watcher prints it only when it changes."""
+    if p["waiting"]:
+        return "waiting: " + "; ".join(f"{w['step']} {w['pr']} ({'comments to answer' if w['comments'] else 'merge'})"
+                                       for w in p["waiting"])
+    why = "; ".join(f"{b['step']}: {b['why']}" for b in p["blocked"][:3])
+    return "waiting: " + (why or "nothing to run")
+
+
+def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond: bool = True,
+          unknown_retries: int = 3, once: bool = False, init=None) -> dict:
+    """Run the workflow of one PBI until a person is needed. Returns {"stop": reason, "code": exit code}.
+
+    get_plan() -> the dict of `plan`; run(kind, item) -> exit code, kind is "run" or "respond"; both are
+    injected, so the loop runs in tests without GitHub or an agent. It stops only when: every step is done,
+    a run needs a human or fails, a step is blocked with nothing in review, or GitHub does not answer
+    `unknown_retries` times in a row. A merge by a person is seen on the next poll."""
+    last_line, unknown, tried, ran = None, 0, set(), {}
+    if init:
+        try:
+            init()
+        except Exception as exc:  # the progress file never blocks the work
+            out(f"warning: progress file not created: {exc}")
+    while True:
+        p = get_plan()
+        if p["done"]:
+            out(f"PBI {p['pbi']}: all steps are done.")
+            return {"stop": "done", "code": 0}
+        item = p["next"][0] if p["next"] else None
+        if item:
+            key = (item["role"], item.get("task"))
+            if key in ran:  # it ran, and the step is ready again: GitHub may lag, or the run opened no PR
+                if ran[key] == 1:
+                    ran[key] = 2
+                    out(f"{item['step']} ran and is ready again; GitHub may lag. Checking again in {poll}s")
+                    sleep(poll)
+                    continue
+                out(f"stop: {item['step']} ran and is still ready. Check its PR and the run log.")
+                return {"stop": "no-progress", "code": 1}
+            ran[key] = 1
+            out(f"\n▶ {item['step']}: {item['command']}")
+            code = run("run", item)
+            if code != 0:
+                out(f"stop: {item['step']} needs a person (exit {code}). See the output above.")
+                return {"stop": "needs-human", "code": 1}
+            last_line, unknown = None, 0
+            if once:
+                return {"stop": "once", "code": 0}
+            continue
+        todo = [w for w in p["waiting"] if respond and w["comments"] and (w["pr"], w["detail"]) not in tried]
+        if todo:
+            w = todo[0]
+            tried.add((w["pr"], w["detail"]))
+            out(f"\n▶ {w['step']} {w['pr']}: reviewers wrote ({w['detail']}). The agent answers.")
+            code = run("respond", w)
+            if code != 0:
+                out(f"stop: the reply to {w['pr']} needs a person (exit {code}). See the output above.")
+                return {"stop": "needs-human", "code": 1}
+            last_line = None
+            if once:
+                return {"stop": "once", "code": 0}
+            continue
+        if not p["waiting"]:
+            if any(b.get("unknown") for b in p["blocked"]) and unknown < unknown_retries:
+                unknown += 1
+                out(f"GitHub did not answer ({unknown}/{unknown_retries}); asking again in {poll}s")
+            else:
+                out("stop: " + _line(p).removeprefix("waiting: "))
+                return {"stop": "blocked", "code": 1}
+        else:
+            unknown = 0
+            line = _line(p)
+            if line != last_line:
+                out(line + f" (checking every {poll}s, Ctrl-C stops)")
+                last_line = line
+        if once:
+            return {"stop": "once", "code": 0}
+        sleep(poll)

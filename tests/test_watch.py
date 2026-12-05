@@ -1,0 +1,144 @@
+"""The watch loop of `harness orchestrate` (G62): runs steps, waits for merges, answers comments."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from harness import config as hc
+from harness import orchestrate as orch
+
+
+def plan(*, nxt=(), waiting=(), blocked=(), done=False, pbi="2"):
+    return {"pbi": pbi, "workflow": "sdlc", "done": done, "progress_file": "present", "drift": [],
+            "next": [{"step": s.upper(), "role": s, "task": None, "command": f"harness run --role {s} --pbi {pbi}"}
+                     for s in nxt],
+            "waiting": [{"step": r.upper(), "pr": pr, "role": r, "task": None, "comments": c, "code": False,
+                         "what": "x", "detail": d} for r, pr, c, d in waiting],
+            "blocked": [{"step": "BA", "why": w, "unknown": u} for w, u in blocked]}
+
+
+class Sim:
+    """A script of plans, one for each get_plan() call. Records the runs and the sleeps."""
+
+    def __init__(self, plans, exit_codes=None):
+        self.plans, self.runs, self.sleeps, self.lines = list(plans), [], [], []
+        self.exit_codes = list(exit_codes or [])
+
+    def get_plan(self):
+        return self.plans.pop(0) if len(self.plans) > 1 else self.plans[0]
+
+    def run(self, kind, item):
+        self.runs.append((kind, item.get("role"), item.get("pr")))
+        return self.exit_codes.pop(0) if self.exit_codes else 0
+
+    def go(self, **kw):
+        return orch.watch(self.get_plan, self.run, sleep=self.sleeps.append, out=self.lines.append, poll=7, **kw)
+
+
+def test_it_runs_a_step_waits_for_the_merge_and_runs_the_next():
+    sim = Sim([plan(nxt=["product"]),
+               plan(waiting=[("product", "#5", False, "")]),
+               plan(waiting=[("product", "#5", False, "")]),
+               plan(nxt=["requirements"]),
+               plan(waiting=[("requirements", "#6", False, "")]),
+               plan(done=True)])
+    result = sim.go()
+    assert result == {"stop": "done", "code": 0}
+    assert sim.runs == [("run", "product", None), ("run", "requirements", None)]
+    assert sim.sleeps == [7, 7, 7]  # waits only while a PR is in review
+    assert sum("waiting:" in ln for ln in sim.lines) == 2  # a line only when the state changes
+
+
+def test_a_review_comment_starts_a_reply_once():
+    waiting = plan(waiting=[("product", "#5", True, "1 to answer")])
+    sim = Sim([waiting, waiting, plan(done=True)])
+    assert sim.go()["stop"] == "done"
+    assert sim.runs == [("respond", "product", "#5")]
+    assert sim.sleeps == [7]  # the same open comment is not answered twice: it waits
+
+
+def test_a_new_comment_starts_another_reply():
+    sim = Sim([plan(waiting=[("product", "#5", True, "1 to answer")]),
+               plan(waiting=[("product", "#5", True, "2 to answer")]), plan(done=True)])
+    sim.go()
+    assert [r[0] for r in sim.runs] == ["respond", "respond"]
+
+
+def test_replies_can_be_switched_off():
+    sim = Sim([plan(waiting=[("product", "#5", True, "1 to answer")]), plan(done=True)])
+    sim.go(respond=False)
+    assert sim.runs == []
+
+
+def test_a_run_that_needs_a_human_stops_the_loop():
+    sim = Sim([plan(nxt=["product"]), plan(done=True)], exit_codes=[1])
+    assert sim.go() == {"stop": "needs-human", "code": 1}
+    assert len(sim.runs) == 1
+
+
+def test_a_failed_reply_stops_the_loop():
+    sim = Sim([plan(waiting=[("product", "#5", True, "1 to answer")])], exit_codes=[1])
+    assert sim.go()["stop"] == "needs-human"
+
+
+def test_github_not_answering_is_retried_then_stops():
+    unknown = plan(blocked=[("GitHub did not answer", True)])
+    sim = Sim([unknown])
+    assert sim.go(unknown_retries=2) == {"stop": "blocked", "code": 1}
+    assert sim.sleeps == [7, 7]
+
+
+def test_github_recovering_goes_on():
+    sim = Sim([plan(blocked=[("GitHub did not answer", True)]), plan(done=True)])
+    assert sim.go()["stop"] == "done"
+
+
+def test_a_blocked_step_with_nothing_in_review_stops():
+    sim = Sim([plan(blocked=[("waits for product.md", False)])])
+    assert sim.go() == {"stop": "blocked", "code": 1}
+    assert any("waits for product.md" in ln for ln in sim.lines)
+
+
+def test_a_step_that_stays_ready_after_its_run_is_not_run_a_third_time():
+    sim = Sim([plan(nxt=["product"])])
+    assert sim.go()["stop"] == "no-progress"
+    assert len(sim.runs) == 1 and sim.sleeps == [7]  # one re-read for GitHub lag, then it stops
+
+
+def test_once_does_one_action():
+    sim = Sim([plan(nxt=["product"]), plan(nxt=["requirements"])])
+    assert sim.go(once=True)["stop"] == "once"
+    assert len(sim.runs) == 1
+
+
+def test_the_progress_file_is_created_first_and_a_failure_does_not_stop():
+    calls = []
+
+    def bad():
+        calls.append(1)
+        raise RuntimeError("no network")
+
+    sim = Sim([plan(done=True)])
+    assert sim.go(init=bad)["stop"] == "done" and calls == [1]
+    assert any("progress file not created" in ln for ln in sim.lines)
+
+
+def test_a_second_watcher_is_refused_and_a_stale_lock_is_taken_over(tmp_path):
+    path = tmp_path / "lock.pid"
+    with orch.Lock(path):
+        assert path.read_text() == str(os.getpid())
+        with pytest.raises(orch.Busy):
+            with orch.Lock(path):
+                pass
+    assert not path.exists()
+    path.write_text("999999999")  # no such process
+    with orch.Lock(path):
+        assert path.read_text() == str(os.getpid())
+
+
+def test_orchestrator_block_is_checked(cfg):
+    assert hc.check_config(cfg) == [] and hc.orchestrator_cfg(cfg)["poll_seconds"] == 60
+    for bad in ({"poll_seconds": 0}, {"unknown_retries": -1}, {"respond_to_comments": "yes"}):
+        broken = {**cfg, "orchestrator": bad}
+        assert any(next(iter(bad)) in e for e in hc.check_config(broken)), bad

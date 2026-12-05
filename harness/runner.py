@@ -771,19 +771,77 @@ def orchestrator_argv(pbi: str) -> list[str]:
             f"Continue PBI {pbi}. Use the orchestrate skill."]
 
 
+def _step_argv(kind: str, item: dict, specs_dir: Path) -> list[str]:
+    """The command of one watcher action: a role run or a reply to review comments."""
+    base = [sys.executable, "-m", "harness.runner"]
+    if kind == "respond":
+        return base + ["respond", "--repo", str(specs_dir), "--pr", item["pr"].lstrip("#")] + \
+            (["--code"] if item.get("code") else [])
+    return base + ["run", "--repo", str(specs_dir), "--role", item["role"], "--pbi", item["pbi"]] + \
+        (["--task", item["task"]] if item.get("task") else [])
+
+
 def cmd_orchestrate(args) -> int:
-    """Start the orchestrator agent for a PBI, in an interactive Claude session in the specs repo."""
+    """Run the workflow of a PBI: a loop in code that runs each step, waits while a person reviews and merges,
+    and goes on by itself (G62). `--chat` opens the orchestrator agent in Claude instead."""
     specs_dir = _specs_dir(args)
     cfg = hc.load_config(specs_dir)
     errors = hc.check_config(cfg)
     if errors:
         raise UsageError("config-check failed: " + "; ".join(errors[:3]))
-    argv = orchestrator_argv(str(args.pbi))
+    pbi = str(args.pbi)
+    if args.chat:
+        argv = orchestrator_argv(pbi)
+        if args.dry_run:
+            say(f"(in {specs_dir}) " + " ".join(shlex.quote(a) for a in argv))
+            return EXIT_OK
+        os.chdir(specs_dir)
+        os.execvp(argv[0], argv)
+    oc = hc.orchestrator_cfg(cfg)
+    poll = args.poll or oc["poll_seconds"]
+    respond = oc["respond_to_comments"] and not args.no_respond
+
+    def get_plan() -> dict:
+        status_args = argparse.Namespace(pbi=pbi, repo=str(specs_dir), offline=False, code_dir=None)
+        rows = pbi_status(status_args)
+        record = gitutil.show(specs_dir, specs_ref(cfg, specs_dir, False), progress.path(pbi))
+        result = orchestrate.plan(cfg, pbi, rows, record, _run_cmd)
+        for entry in result["next"]:
+            entry["pbi"] = pbi
+        return result
+
+    def run(kind: str, item: dict) -> int:
+        item = {**item, "pbi": pbi}
+        return subprocess.run(_step_argv(kind, item, specs_dir), cwd=specs_dir).returncode
+
+    def init() -> None:
+        init_args = argparse.Namespace(pbi=pbi, repo=str(specs_dir), offline=False, code_dir=None)
+        branch = gitutil.git(specs_dir, "rev-parse", "--abbrev-ref", "HEAD").strip()
+        try:
+            cmd_init(init_args)
+        finally:  # init switches the clone to progress/<pbi>; put it back
+            if branch and branch != "HEAD":
+                rs.run_git(specs_dir, "switch", "-q", branch)
+
     if args.dry_run:
-        say(f"(in {specs_dir}) " + " ".join(shlex.quote(a) for a in argv))
+        plan_now = get_plan()
+        say(orchestrate.render(plan_now))
+        for entry in plan_now["next"]:
+            say("would run: " + " ".join(shlex.quote(a) for a in _step_argv("run", entry, specs_dir)))
         return EXIT_OK
-    os.chdir(specs_dir)
-    os.execvp(argv[0], argv)
+    lock = orchestrate.Lock(Path.home() / ".harness" / "locks" / f"orchestrate-{specs_dir.name}-{pbi}.pid")
+    try:
+        with lock:
+            say(f"orchestrating PBI {pbi} (workflow {cfg.get('workflow')}). Runs each step, waits for your merge, "
+                f"answers review comments: {respond}. Ctrl-C stops.")
+            result = orchestrate.watch(get_plan, run, out=say, poll=poll, respond=respond, once=args.once,
+                                       unknown_retries=oc["unknown_retries"], init=init)
+    except orchestrate.Busy as exc:
+        raise UsageError(str(exc))
+    except KeyboardInterrupt:
+        say("\nstopped. Run the same command to continue: the state is read from GitHub.")
+        return EXIT_STOP
+    return result["code"]
 
 
 def cmd_plan(args) -> int:
@@ -940,10 +998,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--all", action="store_true", help="also runs that did not finish")
     sp.set_defaults(fn=cmd_clean)
 
-    sp = sub.add_parser("orchestrate", help="start the orchestrator agent for a PBI (interactive Claude session)")
+    sp = sub.add_parser("orchestrate", help="run the workflow of a PBI until a person is needed (watch loop)")
     sp.add_argument("--repo", default=".")
     sp.add_argument("--pbi", required=True)
-    sp.add_argument("--dry-run", action="store_true", help="print the command, do not start Claude")
+    sp.add_argument("--chat", action="store_true", help="open the orchestrator agent in Claude instead of the loop")
+    sp.add_argument("--poll", type=int, default=0, metavar="SECONDS", help="seconds between checks while a PR waits")
+    sp.add_argument("--once", action="store_true", help="do one action, then stop")
+    sp.add_argument("--no-respond", action="store_true", help="do not answer review comments")
+    sp.add_argument("--dry-run", action="store_true", help="print what would run (or the Claude command with --chat)")
     sp.set_defaults(fn=cmd_orchestrate)
 
     sp = sub.add_parser("plan", help="what to do next for a PBI (workflow, live state, progress file)")

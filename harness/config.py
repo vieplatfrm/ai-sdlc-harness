@@ -270,6 +270,14 @@ def task_step(cfg: dict) -> str | None:
     return next((r for r in roles(cfg) if role_cfg(cfg, r).get("per") == "task" and is_code_role(cfg, r)), None)
 
 
+ORCHESTRATOR_DEFAULTS = {"poll_seconds": 60, "respond_to_comments": True, "unknown_retries": 3}
+
+
+def orchestrator_cfg(cfg: dict) -> dict:
+    """The `orchestrator:` block of harness.yaml over its defaults."""
+    return {**ORCHESTRATOR_DEFAULTS, **((cfg.get("orchestrator") or {}))}
+
+
 def role_title(cfg: dict, step: str) -> str:
     """The full name of the role of a step (Product Owner), or its label."""
     rc = role_cfg(cfg, step)
@@ -465,6 +473,13 @@ def check_config(cfg: dict) -> list[str]:
         return ["workflows: none declared"]
     for name in cfg["workflows"]:
         errors += _check_steps(view(cfg, name), name)
+    oc = orchestrator_cfg(cfg)
+    for key in ("poll_seconds", "unknown_retries"):
+        if not isinstance(oc[key], int) or isinstance(oc[key], bool) or oc[key] < (1 if key == "poll_seconds" else 0):
+            errors.append(f"orchestrator.{key}: must be a whole number"
+                          + (" of at least 1" if key == "poll_seconds" else " of at least 0"))
+    if not isinstance(oc["respond_to_comments"], bool):
+        errors.append("orchestrator.respond_to_comments: must be true or false")
     workspace = (cfg.get("instructions") or {}).get("workspace", WORKSPACE_OPTIONS[0])
     if workspace not in WORKSPACE_OPTIONS:
         errors.append(f"instructions.workspace: '{workspace}' is not one of: {', '.join(WORKSPACE_OPTIONS)}")

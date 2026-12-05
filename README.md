@@ -167,11 +167,18 @@ and `max_parallel` limits the steps in review at once (dev tasks run one by one 
 an unknown role, a `needs` that is not an earlier step, and an order that breaks a role input (for example `sa`
 without `ba`). `harness plan --pbi N [--json]` joins the workflow, the live state (merged PRs, artifacts, entry
 gates) and `specs/N/progress.md`. It prints the steps to run now (`next`), the PRs a person must merge or answer
-(`waiting`), the steps that are blocked, and where the file and GitHub differ (`drift`). The `orchestrator` agent
-(start it with `harness orchestrate --pbi N`, which opens Claude with the harness plugin from your checkout; plain
-`claude --agent sdlc-harness:orchestrator` works only after `claude plugin install sdlc-harness@sdlc-harness --scope
-project`) runs only the commands that `harness plan`
-printed, one at a time, and stops when a person must act. It never merges. The decision stays in code.
+(`waiting`), the steps that are blocked, and where the file and GitHub differ (`drift`). `harness orchestrate --pbi N` runs the workflow
+**continuously**, as a loop in code (no LLM tokens for the loop; only the role runs cost). It asks for the plan, runs
+the next step (`harness run`), and while a PR waits it checks GitHub every `orchestrator.poll_seconds`. When you merge,
+it starts the next step. When a reviewer comments, it starts `harness respond` for that PR (`respond_to_comments`).
+It stops only when every step is done, a run needs a human or fails, a step is blocked with nothing in review, or
+GitHub does not answer `unknown_retries` times. It creates the progress file when it is missing and does not wait for
+it. Ctrl-C stops it, and the same command continues, because the state is read from GitHub. One watcher runs for each
+PBI. Options: `--once` (one action), `--poll S`, `--no-respond`, `--dry-run` (print the plan and the commands).
+`harness orchestrate --pbi N --chat` opens the `orchestrator` agent in Claude (the plugin comes from your checkout;
+plain `claude --agent sdlc-harness:orchestrator` works only after `claude plugin install sdlc-harness@sdlc-harness
+--scope project`). The agent runs what `harness plan` printed, one command at a time, and stops when a person must
+act. Use the chat for questions and one-off steps. It never merges. The decision stays in code.
 
 **Progress file (`specs/<pbi>/progress.md`).** When a PBI becomes ready, the CI route step (or `harness init --pbi N`)
 opens a small PR that adds this file. It has one row for each role and dev task (state, PR, artifact) and a
