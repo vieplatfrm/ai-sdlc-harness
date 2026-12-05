@@ -780,7 +780,16 @@ def cmd_init(args) -> int:
     cfg = hc.load_config(specs_dir)
     if not args.offline:
         rs.run_git(specs_dir, "fetch", "-q", "origin", auth=True)
-    result = rs.init_pbi(cfg, specs_dir, str(args.pbi))
+    rows = None
+    try:  # G60: a PBI that already has work gets its real state, not "every step waits"
+        status_args = argparse.Namespace(pbi=args.pbi, repo=str(specs_dir), offline=args.offline,
+                                         code_dir=getattr(args, "code_dir", None))
+        live = pbi_status(status_args)
+        if not any(progress.state_of(r)[0] == "unknown" for r in live):
+            rows = progress.file_rows(cfg, live)
+    except Exception as exc:  # status is a view: fall back to the fresh state
+        say(f"progress file: live state not read ({exc}); writing the fresh state")
+    result = rs.init_pbi(cfg, specs_dir, str(args.pbi), rows=rows)
     say({"exists": "progress file: already on the default branch",
          "pending": f"progress file: the PR branch {result.get('branch')} exists",
          "pr_opened": f"progress file: PR {result.get('pr_url')}"}[result["outcome"]])
@@ -918,6 +927,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("init", help="open the PR that adds the PBI progress file")
     sp.add_argument("--repo", default=".")
+    sp.add_argument("--code-dir")
     sp.add_argument("--pbi", required=True)
     sp.add_argument("--offline", action="store_true")
     sp.set_defaults(fn=cmd_init)

@@ -505,7 +505,7 @@ def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = 
 
 # ---------------------------------------------------------------- progress file (G56)
 
-def init_pbi(cfg: dict, repo: Path, pbi: str, a=None) -> dict:
+def init_pbi(cfg: dict, repo: Path, pbi: str, a=None, rows: list[dict] | None = None) -> dict:
     """When a PBI becomes ready: open a small PR that adds specs/<pbi>/progress.md. It does nothing when the
     file is on the default branch or the init branch exists. `repo` is a clone of the specs repo."""
     default = (cfg.get("repos") or {}).get("specs_default_branch", "main")
@@ -517,7 +517,8 @@ def init_pbi(cfg: dict, repo: Path, pbi: str, a=None) -> dict:
         return {"outcome": "pending", "branch": branch}
     base = f"origin/{default}" if gitutil.git(repo, "rev-parse", "--verify", "-q", f"origin/{default}").strip() else "HEAD"
     run_git(repo, "switch", "-q", "-C", branch, base)
-    progress.write(repo, pbi, progress.file_rows(cfg, progress.default_rows(cfg, pbi)))
+    # rows: the live state, for a PBI that already has work (G60). None: a new PBI, every step waits
+    progress.write(repo, pbi, rows or progress.file_rows(cfg, progress.default_rows(cfg, pbi)))
     run_git(repo, "add", "--", progress.path(pbi))
     run_git(repo, "-c", f"user.name={BOT_NAME}", "-c", f"user.email={BOT_EMAIL}", "commit", "-q",
             "-m", f"docs(specs): add the progress file for PBI #{pbi}", "-m", f"Refs: PBI #{pbi}")
