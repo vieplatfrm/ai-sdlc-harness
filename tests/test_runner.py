@@ -374,6 +374,16 @@ def test_init_opens_a_pr_with_the_progress_file(env):
     assert [c for c in env["adapter"].calls if c[0] == "open_pr"].__len__() == 1   # the branch exists: no second PR
 
 
+def test_init_for_a_pbi_with_work_writes_the_live_state(env, merge_role):
+    """G60: `harness init` on PBI 1 (all steps done) wrote 'PO ready, the rest waiting'."""
+    merge_role(env["repo"], "product")
+    git(env["repo"], "push", "-q", "origin", "main")
+    git(env["repo"], "fetch", "-q", "origin")
+    assert runner.main(["init", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    text = git(env["origin"], "show", f"progress/{PBI}:specs/{PBI}/progress.md")
+    assert "| PO | done |" in text and "Current step: BA (ready)" in text
+
+
 def test_role_pr_updates_the_progress_file(env):
     runner.main(["init", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
     git(env["repo"], "switch", "-q", "main")
