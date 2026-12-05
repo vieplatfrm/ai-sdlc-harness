@@ -129,3 +129,27 @@ def test_review_block_is_defined_once(cfg):
     text = (hc.HARNESS_DIR / "harness.yaml").read_text()
     assert len(re.findall(r"^review:", text, re.M)) == 1
     assert {"discussion", "max_agent_rounds", "human_merge", "merge_method"} <= set(cfg["review"])
+
+
+def test_default_workflow_is_valid_and_ordered(cfg):
+    wf = hc.workflow(cfg)
+    assert [s["id"] for s in wf["steps"]] == ["po", "ba", "sa", "tl", "qe1", "dev", "qe2"]
+    assert hc.check_workflow(cfg) == []
+
+
+def test_workflow_rejects_unknown_role_unearlier_need_and_skipped_input(cfg):
+    bad = copy.deepcopy(cfg)
+    bad["workflows"]["sdlc"]["steps"].append({"id": "x", "role": "nobody"})
+    bad["workflows"]["sdlc"]["steps"][1]["needs"] = ["qe2"]
+    errors = hc.check_workflow(bad)
+    assert any("unknown role 'nobody'" in e for e in errors)
+    assert any("needs 'qe2', which is not an earlier step" in e for e in errors)
+    skip = copy.deepcopy(cfg)
+    skip["workflows"]["sdlc"]["steps"][2]["needs"] = ["po"]       # sa without ba: it reads requirements.md
+    assert any("'requirements.md' is written by step 'ba'" in e for e in hc.check_workflow(skip))
+
+
+def test_workflow_must_be_declared(cfg):
+    bad = copy.deepcopy(cfg)
+    bad["workflow"] = "nope"
+    assert any("workflow 'nope' is not declared" in e for e in hc.check_config(bad))

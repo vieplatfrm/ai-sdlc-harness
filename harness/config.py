@@ -225,6 +225,67 @@ def spec_path(pbi: Any, name: str) -> str:
     return f"specs/{pbi}/{name}"
 
 
+def workflow_name(cfg: dict) -> str:
+    return str(cfg.get("workflow") or "sdlc")
+
+
+def workflow(cfg: dict, name: str | None = None) -> dict:
+    """The declared workflow: {name, description, max_parallel, steps: [{id, role, needs}]}."""
+    name = name or workflow_name(cfg)
+    wf = (cfg.get("workflows") or {}).get(name)
+    if not isinstance(wf, dict):
+        raise ConfigError(f"workflow '{name}' is not declared under `workflows:`")
+    steps = [{"id": str(s.get("id") or s.get("role")), "role": s.get("role"),
+              "needs": [str(n) for n in (s.get("needs") or [])]} for s in wf.get("steps") or []]
+    return {"name": name, "description": wf.get("description", ""),
+            "max_parallel": int(wf.get("max_parallel", 1)), "steps": steps}
+
+
+def check_workflow(cfg: dict) -> list[str]:
+    """The workflow must name real roles, need only earlier steps, and keep the order that the role
+    inputs imply (a role cannot start before the role that writes its input)."""
+    try:
+        wf = workflow(cfg)
+    except (ConfigError, ValueError, TypeError) as exc:
+        return [f"workflow: {exc}"]
+    errors: list[str] = []
+    if wf["max_parallel"] < 1:
+        errors.append("workflows.max_parallel: must be 1 or more")
+    ids: list[str] = []
+    by_role: dict[str, str] = {}
+    for st in wf["steps"]:
+        where = f"workflows.{wf['name']}.steps.{st['id']}"
+        if st["id"] in ids:
+            errors.append(f"{where}: the id is used twice")
+        if st["role"] not in (cfg.get("roles") or {}):
+            errors.append(f"{where}: unknown role '{st['role']}'")
+        elif st["role"] in by_role:
+            errors.append(f"{where}: role '{st['role']}' is also step '{by_role[st['role']]}'")
+        else:
+            by_role[st["role"]] = st["id"]
+        for n in st["needs"]:
+            if n not in ids:
+                errors.append(f"{where}: needs '{n}', which is not an earlier step")
+        ids.append(st["id"])
+    reach: dict[str, set[str]] = {}
+    for st in wf["steps"]:
+        r: set[str] = set()
+        for n in st["needs"]:
+            r |= {n} | reach.get(n, set())
+        reach[st["id"]] = r
+    for st in wf["steps"]:
+        if st["role"] not in (cfg.get("roles") or {}):
+            continue
+        for inp in role_inputs(cfg, st["role"]):
+            name = join_source(inp) if inp.kind == "join" else inp.name if inp.kind == "file" else None
+            producer = producer_of(cfg, name) if name else None
+            step_of = by_role.get(producer or "")
+            if step_of and step_of != st["id"] and step_of not in reach[st["id"]]:
+                errors.append(f"workflows.{wf['name']}.steps.{st['id']}: input '{name}' is written by "
+                              f"step '{step_of}', which this step does not need")
+    return errors
+
+
 def producer_of(cfg: dict, name: str) -> str | None:
     """Role whose output file name equals `name` (for example plan.md -> tl)."""
     for role in roles(cfg):
@@ -320,6 +381,7 @@ def check_config(cfg: dict) -> list[str]:
                                               for x in extra):
         errors.append("instructions.extra_write_paths: must be a list of paths inside the code repo "
                       "(no leading '/', no '..')")
+    errors += check_workflow(cfg)
     rv = cfg.get("review") or {}
     if rv.get("human_merge", HUMAN_MERGE_OPTIONS[0]) not in HUMAN_MERGE_OPTIONS:
         errors.append(f"review.human_merge: '{rv.get('human_merge')}' is not one of: {', '.join(HUMAN_MERGE_OPTIONS)}")

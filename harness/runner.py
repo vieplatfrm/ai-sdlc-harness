@@ -51,6 +51,7 @@ from harness import config as hc  # noqa: E402
 from harness import frontmatter as fm  # noqa: E402
 from harness import gitutil  # noqa: E402
 from harness import markdown as md  # noqa: E402
+from harness import orchestrate  # noqa: E402
 from harness import progress  # noqa: E402
 from harness import review  # noqa: E402
 from harness import runner_stages as rs  # noqa: E402
@@ -664,6 +665,21 @@ def pbi_status(args) -> list[dict]:
                     ("NOT READY: " + "; ".join(f"{c['id']} {c['detail']}" for c in failed))[:120]
             rows.append({"role": role, "task": task, "artifact": artifact, "status": status, "pr": pr,
                          "gate": gate})
+    return apply_workflow(cfg, rows)
+
+
+def apply_workflow(cfg: dict, rows: list[dict]) -> list[dict]:
+    """G57: a step that is ready by its entry gate still waits for the steps it `needs` in the workflow."""
+    wf = hc.workflow(cfg)
+    by_role = {s["role"]: s["id"] for s in wf["steps"]}
+    done = {sid: all(r["gate"] == "done" for r in rows if by_role.get(r["role"]) == sid) for sid in by_role.values()}
+    needs = {s["id"]: s["needs"] for s in wf["steps"]}
+    for r in rows:
+        sid = by_role.get(r["role"])
+        if sid and r["gate"] in READY:
+            unmet = [n for n in needs[sid] if not done.get(n)]
+            if unmet:
+                r["gate"] = "NOT READY: workflow: waits for " + ", ".join(unmet)
     return rows
 
 
@@ -746,6 +762,17 @@ def cmd_respond(args) -> int:
     args.pr_number, args.offline = str(args.pr), False
     say(f"PR #{args.pr} ({head}): the {args.role} agent answers its reviewers")
     return cmd_run(args)
+
+
+def cmd_plan(args) -> int:
+    """What to do next for a PBI: the declared workflow, the live state and the progress file (G57)."""
+    specs_dir = _specs_dir(args)
+    cfg = hc.load_config(specs_dir)
+    rows = pbi_status(args)
+    record = gitutil.show(specs_dir, specs_ref(cfg, specs_dir, args.offline), progress.path(args.pbi))
+    result = orchestrate.plan(cfg, args.pbi, rows, record, _run_cmd)
+    say(json.dumps(result, indent=2) if args.json else orchestrate.render(result))
+    return EXIT_OK if result["next"] or result["done"] else EXIT_STOP
 
 
 def cmd_init(args) -> int:
@@ -881,6 +908,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--run-id")
     sp.add_argument("--all", action="store_true", help="also runs that did not finish")
     sp.set_defaults(fn=cmd_clean)
+
+    sp = sub.add_parser("plan", help="what to do next for a PBI (workflow, live state, progress file)")
+    sp.add_argument("--repo", default=".")
+    sp.add_argument("--pbi", required=True)
+    sp.add_argument("--code-dir")
+    sp.add_argument("--offline", action="store_true")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(fn=cmd_plan)
 
     sp = sub.add_parser("init", help="open the PR that adds the PBI progress file")
     sp.add_argument("--repo", default=".")

@@ -399,6 +399,54 @@ def test_progress_state_mapping():
     assert progress.state_of({"gate": "PR state not read (GitHub error): run again"})[0] == "unknown"
 
 
+# ---------------------------------------------------------------- orchestration (G57)
+
+def rows_of(*gates):
+    roles = ["po", "ba", "sa"]
+    return [{"role": r, "task": None, "artifact": "-", "status": "-", "pr": "#1 open" if g.startswith("in review") else "-",
+             "gate": g} for r, g in zip(roles, gates)]
+
+
+def test_workflow_needs_hold_a_ready_step_back(env):
+    cfg = hc.load_config(env["repo"])
+    rows = runner.apply_workflow(cfg, rows_of("in review", "READY", "READY"))   # po not merged yet
+    assert rows[1]["gate"] == "NOT READY: workflow: waits for po"
+    rows = runner.apply_workflow(cfg, rows_of("done", "READY", "READY"))
+    assert rows[1]["gate"] == "READY" and rows[2]["gate"].startswith("NOT READY: workflow: waits for ba")
+
+
+def test_plan_names_next_waiting_and_drift(env):
+    from harness import orchestrate, progress
+    cfg = hc.load_config(env["repo"])
+    cmd = lambda pbi, r: f"harness run --role {r['role']} --pbi {pbi}"   # noqa: E731
+    rows = rows_of("done", "in review: 1 to answer", "NOT READY: x")
+    record = progress.render("1", [{"step": "PO", "state": "in review", "pr": "#1", "artifact": "-", "note": ""},
+                                   {"step": "BA", "state": "ready", "pr": "-", "artifact": "-", "note": ""}])
+    p = orchestrate.plan(cfg, "1", rows, record, cmd)
+    assert p["next"] == [] and p["waiting"][0]["step"] == "BA" and "answer" in p["waiting"][0]["what"]
+    assert {"step": "PO", "recorded": "in review", "live": "done"} in p["drift"]
+    ready = orchestrate.plan(cfg, "1", rows_of("done", "READY", "NOT READY: x"), record, cmd)
+    assert ready["next"][0]["command"] == "harness run --role ba --pbi 1"
+    assert orchestrate.plan(cfg, "1", rows_of("done", "done", "done"), None, cmd)["done"] is True
+    assert orchestrate.plan(cfg, "1", rows_of("done", "READY", "READY"), None, cmd)["progress_file"] == "missing"
+
+
+def test_plan_holds_steps_back_while_max_parallel_is_used(env):
+    from harness import orchestrate
+    cfg = hc.load_config(env["repo"])
+    cfg["workflows"]["sdlc"]["max_parallel"] = 1
+    rows = rows_of("in review", "READY", "READY")        # one step in review: no slot
+    assert orchestrate.plan(cfg, "1", rows, None, lambda p, r: "x")["next"] == []
+    cfg["workflows"]["sdlc"]["max_parallel"] = 2
+    assert len(orchestrate.plan(cfg, "1", rows, None, lambda p, r: "x")["next"]) == 1
+
+
+def test_plan_command_runs(env, capsys):
+    assert runner.main(["plan", "--pbi", PBI, "--repo", str(env["repo"]), "--offline", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["workflow"] == "sdlc" and out["next"][0]["command"] == f"harness run --role po --pbi {PBI}"
+
+
 # ---------------------------------------------------------------- review.human_merge
 
 def set_human_merge(repo: Path, mode: str, extra: str = "") -> None:
