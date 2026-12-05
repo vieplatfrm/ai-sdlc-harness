@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harness import config as hc
-from harness import gitutil, handoffs, review
+from harness import gitutil, handoffs, progress, review
 from harness.audit import log as alog
 from harness.gates import ops
 
@@ -404,7 +404,7 @@ def auto_merge(step: Step, a, url: str, wd: Path) -> dict | None:
     return result
 
 
-def finish(step: Step, open_pr: bool = True) -> dict:
+def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = None) -> dict:
     """Stamp, final exit gate, commit, scope check, then push + PR + status.
     Returns {"outcome": "pr_opened" | "replied" | "nothing_to_answer" | "committed" | "needs_human", ...}.
     A review run (.harness/review.json) checks and posts the agent's replies after the push."""
@@ -453,6 +453,11 @@ def finish(step: Step, open_pr: bool = True) -> dict:
                           for p in glob.glob(str(wd / hc.expand(pat, step.pbi, step.task)))]
         if (wd / handoffs.path(step.pbi)).is_file():
             paths.append(handoffs.path(step.pbi))
+        if progress_rows and (wd / progress.path(step.pbi)).is_file():
+            # G56: the progress file travels with the role's PR. Only when `harness init` already merged it:
+            # a PR that adds it too would conflict with the init PR
+            progress.write(wd, step.pbi, progress_rows)
+            paths.append(progress.path(step.pbi))
         if paths:
             run_git(wd, "add", "--", *paths)
         staged = run_git(wd, "diff", "--cached", "--name-only").split()
@@ -495,3 +500,29 @@ def finish(step: Step, open_pr: bool = True) -> dict:
     gh_output("pr_url", url)
     return {"outcome": outcome, "branch": branch, "pr_url": url, "cost": cost,
             **({"auto_merge": merge} if merge else {})}
+
+
+# ---------------------------------------------------------------- progress file (G56)
+
+def init_pbi(cfg: dict, repo: Path, pbi: str, a=None) -> dict:
+    """When a PBI becomes ready: open a small PR that adds specs/<pbi>/progress.md. It does nothing when the
+    file is on the default branch or the init branch exists. `repo` is a clone of the specs repo."""
+    default = (cfg.get("repos") or {}).get("specs_default_branch", "main")
+    branch = f"progress/{pbi}"
+    if gitutil.show(repo, f"origin/{default}", progress.path(pbi)) is not None or \
+            gitutil.show(repo, "HEAD", progress.path(pbi)) is not None:
+        return {"outcome": "exists"}
+    if gitutil.git(repo, "branch", "-r", "--list", f"origin/{branch}").strip():
+        return {"outcome": "pending", "branch": branch}
+    base = f"origin/{default}" if gitutil.git(repo, "rev-parse", "--verify", "-q", f"origin/{default}").strip() else "HEAD"
+    run_git(repo, "switch", "-q", "-C", branch, base)
+    progress.write(repo, pbi, progress.file_rows(cfg, progress.default_rows(cfg, pbi)))
+    run_git(repo, "add", "--", progress.path(pbi))
+    run_git(repo, "-c", f"user.name={BOT_NAME}", "-c", f"user.email={BOT_EMAIL}", "commit", "-q",
+            "-m", f"docs(specs): add the progress file for PBI #{pbi}", "-m", f"Refs: PBI #{pbi}")
+    run_git(repo, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", auth=True)
+    a = a or adapter(cfg)
+    url = a.open_pr((cfg.get("repos") or {}).get("specs"), branch, default, f"Progress file for PBI #{pbi}",
+                    f"Adds `{progress.path(pbi)}`. The harness updates it in each spec PR. It shows where PBI "
+                    f"#{pbi} stands in the SDLC workflow. For the live state run `harness status --pbi {pbi}`.")
+    return {"outcome": "pr_opened", "branch": branch, "pr_url": url}

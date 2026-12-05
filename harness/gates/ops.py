@@ -10,6 +10,7 @@ from pathlib import Path
 from harness import config as hc
 from harness.handoffs import ANSWERS_FILE as HANDOFF_ANSWERS
 from harness.handoffs import FILE as HANDOFFS_FILE
+from harness.progress import FILE as PROGRESS_FILE
 from harness.review import REPLIES_FILE
 from harness import frontmatter as fm
 from harness import gitutil
@@ -237,7 +238,8 @@ def scope(cfg: dict, role: str, pbi, repo: Path, base: str, head: str = "HEAD",
     out = gitutil.git(repo, "diff", "--name-only", f"{base}...{head}")
     bad = []
     for f in out.splitlines():
-        if not f or f in AGENT_FILES or f == HANDOFFS_FILE.format(pbi=pbi):  # the harness writes handoffs.md
+        if not f or f in AGENT_FILES or f in (HANDOFFS_FILE.format(pbi=pbi), PROGRESS_FILE.format(pbi=pbi)):
+            # the harness writes handoffs.md and progress.md
             continue
         if not hc.allowed_write(cfg, role, f, pbi, task):
             bad.append(f)

@@ -360,6 +360,45 @@ def test_status_does_not_offer_a_task_when_github_fails(env, monkeypatch, capsys
     assert runner._pr_state(Down(), "o/r", "b") == runner.UNKNOWN_PR
 
 
+# ---------------------------------------------------------------- progress file (G56)
+
+def test_init_opens_a_pr_with_the_progress_file(env):
+    assert runner.main(["init", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    assert git(env["origin"], "ls-tree", "--name-only", "-r", f"progress/{PBI}").split() == \
+        ["README.md", f"specs/{PBI}/progress.md"]
+    assert any(c[0] == "open_pr" and c[2] == f"progress/{PBI}" for c in env["adapter"].calls)
+    text = git(env["origin"], "show", f"progress/{PBI}:specs/{PBI}/progress.md")
+    assert "Current step: PO (ready)" in text and "| BA | waiting |" in text
+    git(env["repo"], "switch", "-q", "main")
+    assert runner.main(["init", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    assert [c for c in env["adapter"].calls if c[0] == "open_pr"].__len__() == 1   # the branch exists: no second PR
+
+
+def test_role_pr_updates_the_progress_file(env):
+    runner.main(["init", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
+    git(env["repo"], "switch", "-q", "main")
+    git(env["repo"], "merge", "-q", f"progress/{PBI}")          # the init PR is merged
+    git(env["repo"], "push", "-q", "origin", "main")
+    git(env["repo"], "fetch", "-q", "origin")
+    run_po(env)
+    text = git(env["origin"], "show", f"spec/{PBI}/po:specs/{PBI}/progress.md")
+    assert "| PO | in review | this PR |" in text and "Current step: PO (in review)" in text
+
+
+def test_role_pr_does_not_add_the_progress_file(env):
+    run_po(env)    # no init PR merged: a second PR that adds the file would conflict
+    assert f"specs/{PBI}/progress.md" not in git(env["origin"], "ls-tree", "--name-only", "-r", f"spec/{PBI}/po")
+
+
+def test_progress_state_mapping():
+    from harness import progress
+    assert progress.state_of({"gate": "done"})[0] == "done"
+    assert progress.state_of({"gate": "in review: 2 to answer"}) == ("in review", "2 to answer")
+    assert progress.state_of({"gate": "READY"})[0] == "ready"
+    assert progress.state_of({"gate": "NOT READY: E7 T-07 depends on T-06"})[0] == "waiting"
+    assert progress.state_of({"gate": "PR state not read (GitHub error): run again"})[0] == "unknown"
+
+
 # ---------------------------------------------------------------- review.human_merge
 
 def set_human_merge(repo: Path, mode: str, extra: str = "") -> None:

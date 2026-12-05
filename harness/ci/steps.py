@@ -218,6 +218,13 @@ def cmd_route(args) -> int:
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     jobs = route_event(cfg, Path.cwd(), os.environ.get("GITHUB_EVENT_NAME", ""), event,
                        push_stale=not args.no_push)
+    if os.environ.get("GITHUB_EVENT_NAME") in ("issues", "repository_dispatch"):
+        for pbi in sorted({j["pbi"] for j in jobs if j["role"] == "po" and not j.get("pr_number")}):
+            try:  # G56: a PBI that became ready gets its progress file
+                res = rs.init_pbi(cfg, Path.cwd(), str(pbi))
+                print(f"progress file for PBI #{pbi}: {res['outcome']} {res.get('pr_url', '')}", file=sys.stderr)
+            except Exception as exc:  # never block the route
+                print(f"warning: no progress file for PBI #{pbi}: {exc}", file=sys.stderr)
     if agent_runs(cfg) == "local" and jobs:
         report_local(cfg, jobs)
         jobs = []

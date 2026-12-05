@@ -51,6 +51,7 @@ from harness import config as hc  # noqa: E402
 from harness import frontmatter as fm  # noqa: E402
 from harness import gitutil  # noqa: E402
 from harness import markdown as md  # noqa: E402
+from harness import progress  # noqa: E402
 from harness import review  # noqa: E402
 from harness import runner_stages as rs  # noqa: E402
 from harness import worktree as wt  # noqa: E402
@@ -511,8 +512,26 @@ def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
     return code
 
 
+def progress_rows(ctx: RunContext) -> list[dict] | None:
+    """Rows for specs/<pbi>/progress.md, for a spec role's PR (G56). A failed lookup never fails the run."""
+    if ctx.role == "dev":
+        return None
+    try:
+        import argparse
+        args = argparse.Namespace(pbi=ctx.pbi, repo=ctx.specs_clone or ctx.specs_dir, offline=ctx.offline,
+                                  code_dir=ctx.code_clone or ctx.code_dir)
+        cfg = ctx.cfg()
+        rows = progress.file_rows(cfg, pbi_status(args), (ctx.role, ctx.task))
+        if any(r["state"] == "unknown" for r in rows):
+            return None  # GitHub failed: keep the file as it is
+        return rows
+    except Exception as exc:  # status is a view
+        say(f"progress: not updated ({exc})")
+        return None
+
+
 def stage_finish(ctx: RunContext, open_pr: bool = True) -> dict:
-    result = rs.finish(ctx.step(), open_pr=open_pr)
+    result = rs.finish(ctx.step(), open_pr=open_pr, progress_rows=progress_rows(ctx))
     ctx.mark("finish", **{k: v for k, v in result.items() if k != "cost"})
     if result["outcome"] == "needs_human":
         say(f"finish: needs a human.\n{result['reason']}")
@@ -729,6 +748,19 @@ def cmd_respond(args) -> int:
     return cmd_run(args)
 
 
+def cmd_init(args) -> int:
+    """Open the PR that adds specs/<pbi>/progress.md (G56). CI does this when a PBI becomes ready."""
+    specs_dir = _specs_dir(args)
+    cfg = hc.load_config(specs_dir)
+    if not args.offline:
+        rs.run_git(specs_dir, "fetch", "-q", "origin", auth=True)
+    result = rs.init_pbi(cfg, specs_dir, str(args.pbi))
+    say({"exists": "progress file: already on the default branch",
+         "pending": f"progress file: the PR branch {result.get('branch')} exists",
+         "pr_opened": f"progress file: PR {result.get('pr_url')}"}[result["outcome"]])
+    return EXIT_OK
+
+
 def cmd_clean(args) -> int:
     """Remove the worktrees of local runs: finished runs, one --run-id, or --all."""
     cfg = hc.load_config(_specs_dir(args))
@@ -849,6 +881,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--run-id")
     sp.add_argument("--all", action="store_true", help="also runs that did not finish")
     sp.set_defaults(fn=cmd_clean)
+
+    sp = sub.add_parser("init", help="open the PR that adds the PBI progress file")
+    sp.add_argument("--repo", default=".")
+    sp.add_argument("--pbi", required=True)
+    sp.add_argument("--offline", action="store_true")
+    sp.set_defaults(fn=cmd_init)
 
     for name, fn, text in (("status", cmd_status, "where the PBI is"), ("next", cmd_next, "what can run now")):
         sp = sub.add_parser(name, help=text)
