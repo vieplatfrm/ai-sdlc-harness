@@ -641,3 +641,31 @@ def test_summary_names_the_pr_a_first_run_opened(env, capsys):
     assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
     out = capsys.readouterr().out
     assert "harness respond --pr 9" in out and "--pr <n>" not in out
+
+
+# ---------------------------------------------------------------- orchestrator launcher (G61)
+
+def test_orchestrate_starts_claude_with_the_plugin_from_this_checkout(env, monkeypatch, capsys):
+    monkeypatch.setenv("HARNESS_CLAUDE", "/usr/bin/claude")
+    assert runner.main(["orchestrate", "--pbi", PBI, "--repo", str(env["repo"]), "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "--plugin-dir" in out and str(runner.HARNESS_HOME) in out
+    assert "--agent sdlc-harness:orchestrator" in out and f"Continue PBI {PBI}" in out
+
+
+def test_plugin_version_follows_the_harness_version():
+    """G61: plugin.json said 1.2.0 for every release, so an install or update kept the old cached copy."""
+    import json
+    root = runner.HARNESS_HOME
+    version = hc.load_config(None)["harness_version"]
+    assert json.loads((root / ".claude-plugin" / "plugin.json").read_text())["version"] == str(version)
+    market = json.loads((root / ".claude-plugin" / "marketplace.json").read_text())
+    assert all(p["version"] == str(version) for p in market["plugins"])
+
+
+def test_every_agent_of_the_workflows_exists(cfg):
+    """The agent of each role is a file of the plugin, so `--agent` finds it."""
+    for role, rc in cfg["role_pool"].items():
+        name = rc["agent"].split(":", 1)[1]
+        assert (runner.HARNESS_HOME / "agents" / f"{name}.md").is_file(), role
+    assert (runner.HARNESS_HOME / "agents" / "orchestrator.md").is_file()

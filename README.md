@@ -168,7 +168,9 @@ an unknown role, a `needs` that is not an earlier step, and an order that breaks
 without `ba`). `harness plan --pbi N [--json]` joins the workflow, the live state (merged PRs, artifacts, entry
 gates) and `specs/N/progress.md`. It prints the steps to run now (`next`), the PRs a person must merge or answer
 (`waiting`), the steps that are blocked, and where the file and GitHub differ (`drift`). The `orchestrator` agent
-(`claude --agent sdlc-harness:orchestrator`, then "continue PBI N") runs only the commands that `harness plan`
+(start it with `harness orchestrate --pbi N`, which opens Claude with the harness plugin from your checkout; plain
+`claude --agent sdlc-harness:orchestrator` works only after `claude plugin install sdlc-harness@sdlc-harness --scope
+project`) runs only the commands that `harness plan`
 printed, one at a time, and stops when a person must act. It never merges. The decision stays in code.
 
 **Progress file (`specs/<pbi>/progress.md`).** When a PBI becomes ready, the CI route step (or `harness init --pbi N`)

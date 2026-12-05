@@ -1,6 +1,6 @@
 {
   "name": "sdlc-harness",
-  "version": "1.2.0",
+  "version": "1.9.2",
   "description": "Agentic SDLC harness: one role, one step, one PR. Role agents, governance hooks, entry and exit gates, and a hash-chained audit log.",
   "author": {
     "name": "vieplatfrm"
