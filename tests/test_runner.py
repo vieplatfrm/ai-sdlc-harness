@@ -647,7 +647,7 @@ def test_summary_names_the_pr_a_first_run_opened(env, capsys):
 
 def test_orchestrate_starts_claude_with_the_plugin_from_this_checkout(env, monkeypatch, capsys):
     monkeypatch.setenv("HARNESS_CLAUDE", "/usr/bin/claude")
-    assert runner.main(["orchestrate", "--pbi", PBI, "--repo", str(env["repo"]), "--dry-run"]) == 0
+    assert runner.main(["orchestrate", "--pbi", PBI, "--repo", str(env["repo"]), "--chat", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "--plugin-dir" in out and str(runner.HARNESS_HOME) in out
     assert "--agent sdlc-harness:orchestrator" in out and f"Continue PBI {PBI}" in out

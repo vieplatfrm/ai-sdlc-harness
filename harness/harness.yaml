@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.9.2
+harness_version: 1.10.0
 template_version: 1.1.0
 
 pbi:
@@ -54,6 +54,11 @@ review:                              # PR discussion: the role agent answers the
                                      # no-open-questions: the harness turns on GitHub auto-merge for a PR
                                      # with no open question; GitHub merges it when the required checks pass
   merge_method: squash               # squash | merge | rebase (for auto-merge)
+
+orchestrator:                        # `harness orchestrate --pbi N`: runs the workflow until a person is needed
+  poll_seconds: 60                   # seconds between checks while a PR waits for a merge
+  respond_to_comments: true          # a review comment starts `harness respond` for that PR
+  unknown_retries: 3                 # GitHub did not answer: ask again this many times, then stop
 
 models:
   default: standard
