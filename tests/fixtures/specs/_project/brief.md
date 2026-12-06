@@ -23,7 +23,8 @@ Out of scope: marketplace sellers (Q2).
 ## PBIs
 | ID | Title | Summary | Priority | Depends on |
 |---|---|---|---|---|
-| P-01 | Lock an account after failed logins | Stop password guessing. | high | none |
+| P-01 | Foundation: deployment and skeleton | The app deploys to test and a page loads. | high | none |
+| P-02 | Lock an account after failed logins | Stop password guessing. | high | P-01 |
 
 ## Open questions
 None.

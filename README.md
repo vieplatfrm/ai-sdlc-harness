@@ -184,6 +184,12 @@ PBI row, without the `ready` label (a hidden marker makes a rerun safe); a perso
 `sdlc` workflow, `plan` and `deploy` list `project:architecture.md` as an input, so no PBI reaches `plan` before the
 architecture is merged, and the TL records only what differs from it. A project issue is completed like a PBI.
 
+**The Foundation PBI.** The first PBI of every brief (`P-01`, title starts with `Foundation`) builds the base that the
+others need: the environments of the architecture, the deploy command with a smoke test (the code repo then sets
+`commands.deploy` and `commands.smoke`), and one thin end-to-end path deployed to the test environment. It depends on
+nothing and every other PBI depends on it. The validator `pbi_table` enforces this (`project.foundation_pbi: false` turns it
+off). Real cloud resources and secrets stay with a person: they are deployment requests that `deploy` answers `pending-person`.
+
 **Standard artifacts.** Each kind of document has one owner and one place.
 - `requirements.md` (BA) holds the product part (problem, value, scope, user stories, Definition of Ready) and the
   requirements (REQ, Gherkin, quality targets). The PBI issue comes from the project brief, so there is no separate product step.

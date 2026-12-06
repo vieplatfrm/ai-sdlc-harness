@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.16.0
+harness_version: 1.16.1
 template_version: 1.1.0
 
 pbi:
@@ -29,6 +29,7 @@ pbi:
 project:                             # the project workflow (`harness orchestrate --project`)
   issue: null                        # the issue that describes the project. The project overrides set it
   min_questions: 3                   # the brief must clarify the mission with at least this many open questions
+  foundation_pbi: true               # the brief lists a "Foundation" PBI (deployment and walking skeleton) that all others depend on
 
 repos:
   specs: $GITHUB_ORG/$REPO_SPEC

@@ -440,6 +440,33 @@ def check_pbi_table(ctx: Context) -> list[Finding]:
                     out.append(Finding(v, f"{pid}: depends on {dep}, which is not in the table"))
                 elif dep == pid:
                     out.append(Finding(v, f"{pid}: depends on itself"))
+    if (ctx.cfg.get("project") or {}).get("foundation_pbi", True):
+        out += _foundation_findings(v, rows)
+    return out
+
+
+def _foundation_findings(v: str, rows: list[list[str]]) -> list[Finding]:
+    """The first PBI builds the base that every later PBI needs: the environments, the deploy command and a thin
+    end-to-end path. It depends on nothing, and every other PBI depends on it, directly or through another PBI."""
+    found = [r for r in rows if len(r) >= 5 and r[1].lower().startswith("foundation")]
+    if len(found) != 1:
+        return [Finding(v, "the table needs exactly one PBI whose title starts with 'Foundation' (the deployment base "
+                           "and a walking skeleton). Every other PBI depends on it")]
+    base = found[0][0]
+    deps = {r[0]: set(re.findall(r"P-\d+", r[4])) for r in rows if len(r) >= 5}
+    out = []
+    if deps[base]:
+        out.append(Finding(v, f"{base}: the Foundation PBI depends on nothing"))
+    for pid in deps:
+        seen, todo = set(), [pid]
+        while todo:
+            cur = todo.pop()
+            for d in deps.get(cur, ()):
+                if d not in seen:
+                    seen.add(d)
+                    todo.append(d)
+        if pid != base and base not in seen:
+            out.append(Finding(v, f"{pid}: must depend on {base} (Foundation), directly or through another PBI"))
     return out
 
 
