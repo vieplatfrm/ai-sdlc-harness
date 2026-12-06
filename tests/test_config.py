@@ -14,7 +14,7 @@ def test_default_config_is_valid(cfg):
 
 def test_config_rejects_input_that_no_role_outputs(cfg):
     bad = copy.deepcopy(cfg)
-    raw(bad, "solution")["inputs"] = ["requirements.md", "missing.md"]
+    raw(bad, "plan")["inputs"] = ["requirements.md", "missing.md"]
     errors = hc.check_config(bad)
     assert any("missing.md" in e and "not an output of an earlier step" in e for e in errors)
 
@@ -27,14 +27,14 @@ def test_config_rejects_input_from_a_later_role(cfg):
 
 def test_config_rejects_two_writers_of_one_path(cfg):
     bad = copy.deepcopy(cfg)
-    raw(bad, "plan")["outputs"][0]["path"] = "specs/{pbi}/solution.md"
-    assert any("also written by step 'solution'" in e for e in hc.check_config(bad))
+    raw(bad, "plan")["outputs"][0]["path"] = "specs/{pbi}/adr-log.md"
+    assert any("also written by step 'plan'" in e for e in hc.check_config(bad))
 
 
 def test_config_rejects_unknown_validator_and_template(cfg):
     bad = copy.deepcopy(cfg)
-    raw(bad, "product")["outputs"][0]["validators"] = ["nope"]
-    raw(bad, "product")["outputs"][0]["template"] = "nope"
+    raw(bad, "requirements")["outputs"][0]["validators"] = ["nope"]
+    raw(bad, "requirements")["outputs"][0]["template"] = "nope"
     errors = hc.check_config(bad)
     assert any("unknown validator 'nope'" in e for e in errors)
     assert any("template 'nope' not found" in e for e in errors)
@@ -50,16 +50,18 @@ def test_overrides_merge_maps_and_replace_lists(tmp_path):
 
 
 def test_path_guard_patterns(cfg):
-    assert hc.allowed_write(cfg, "solution", "specs/123/solution.md", "123")
-    assert hc.allowed_write(cfg, "solution", "specs/123/adr/ADR-02.md", "123")
-    assert not hc.allowed_write(cfg, "solution", "specs/123/plan.md", "123")
-    assert not hc.allowed_write(cfg, "solution", "specs/124/solution.md", "123")
+    assert hc.allowed_write(cfg, "adr", "specs/123/adr-log.md", "123")
+    assert hc.allowed_write(cfg, "adr", "specs/_project/adr/ADR-02.md", "123")   # the only ADR folder
+    assert not hc.allowed_write(cfg, "adr", "specs/123/adr/ADR-02.md", "123")
+    assert not hc.allowed_write(cfg, "adr", "specs/123/plan.md", "123")
+    assert not hc.allowed_write(cfg, "plan", "specs/_project/adr/ADR-02.md", "123")   # only the SA writes ADRs
+    assert not hc.allowed_write(cfg, "adr", "specs/124/adr-log.md", "123")
     assert hc.allowed_write(cfg, "implement", "src/auth/lock.cs", "123", "T-01")
 
 
 def test_producers_and_consumers(cfg):
     assert hc.producer_of(cfg, "plan.md") == "plan"
-    assert set(hc.consumers_of(cfg, "plan.md")) == {"test-spec", "implement", "quality"}
+    assert set(hc.consumers_of(cfg, "plan.md")) == {"adr", "test-spec", "implement", "quality"}
 
 
 def test_variables_from_env_and_dotenv(tmp_path, monkeypatch):
@@ -115,7 +117,7 @@ def test_the_code_repo_can_let_dev_write_more_files(cfg):
     assert hc.allowed_write(cfg, "implement", "package.json", "123", "T-01")
     assert hc.allowed_write(cfg, "implement", "src/app.js", "123", "T-01")
     assert not hc.allowed_write(cfg, "implement", "README.md", "123", "T-01")
-    assert not hc.allowed_write(cfg, "solution", "package.json", "123")   # other roles: no change
+    assert not hc.allowed_write(cfg, "adr", "package.json", "123")   # other roles: no change
     assert hc.check_config(cfg) == []
     cfg["instructions"]["extra_write_paths"] = ["../x", "/etc/passwd"]
     assert any("extra_write_paths" in e for e in hc.check_config(cfg))
@@ -138,9 +140,9 @@ def test_review_block_is_defined_once(cfg):
 
 def test_default_workflow_is_valid_and_ordered(cfg):
     wf = hc.workflow(cfg)
-    assert [s["id"] for s in wf["steps"]] == ["product", "requirements", "solution", "plan", "test-spec",
-                                              "implement", "quality", "deploy", "demo"]
-    assert [s["role"] for s in wf["steps"]] == ["po", "ba", "sa", "tl", "qe1", "dev", "qe2", "devops", "ba-demo"]
+    assert [s["id"] for s in wf["steps"]] == ["requirements", "plan", "adr", "test-spec", "implement", "quality",
+                                              "deploy", "demo"]
+    assert [s["role"] for s in wf["steps"]] == ["ba", "tl", "sa", "qe1", "dev", "qe2", "devops", "ba-demo"]
     assert hc.check_workflow(cfg) == []
 
 
@@ -152,8 +154,8 @@ def test_workflow_rejects_unknown_role_unearlier_need_and_skipped_input(cfg):
     assert any("unknown role 'nobody'" in e for e in errors)
     assert any("needs 'quality', which is not an earlier step" in e for e in errors)
     skip = copy.deepcopy(cfg)
-    raw(skip, "solution")["needs"] = ["product"]          # solution without requirements: it reads requirements.md
-    assert any("'requirements.md' is written by step 'requirements'" in e for e in hc.check_workflow(skip))
+    raw(skip, "adr")["needs"] = ["requirements"]          # adr without plan: it reads plan.md
+    assert any("'plan.md' is written by step 'plan'" in e for e in hc.check_workflow(skip))
 
 
 def test_workflow_must_be_declared(cfg):
@@ -168,34 +170,33 @@ def test_lite_workflow_is_valid_and_has_its_own_steps(cfg):
     lite = hc.resolve({**copy.deepcopy(cfg), "workflow": "lite"})
     assert hc.roles(lite) == ["product", "build"]
     assert hc.role_cfg(lite, "build")["agent"] == "sdlc-harness:pe"
-    assert hc.roles(cfg) == ["product", "requirements", "solution", "plan", "test-spec", "implement", "quality", "deploy",
-                             "demo"]
+    assert hc.roles(cfg) == ["requirements", "plan", "adr", "test-spec", "implement", "quality", "deploy", "demo"]
 
 
 def test_roles_only_pick_the_agent(cfg):
     assert set(cfg["role_pool"]["sa"]) == {"label", "title", "agent", "model"}
-    assert hc.role_cfg(cfg, "solution")["agent"] == "sdlc-harness:sa" and hc.role_cfg(cfg, "solution")["model"] == "strong"
-    assert hc.role_cfg(cfg, "solution")["role"] == "sa"
+    assert hc.role_cfg(cfg, "adr")["agent"] == "sdlc-harness:sa" and hc.role_cfg(cfg, "adr")["model"] == "strong"
+    assert hc.role_cfg(cfg, "adr")["role"] == "sa"
 
 
 def test_a_workflow_does_not_share_steps_with_another(cfg):
     """Steps are written inline: changing the product step of `lite` leaves `sdlc` alone."""
     changed = copy.deepcopy(cfg)
     raw(changed, "product", "lite")["outputs"][0]["path"] = "specs/{pbi}/brief.md"
-    assert hc.workflow(changed)["steps"][0]["id"] == "product"
-    assert raw(changed, "product")["outputs"][0]["path"] == "specs/{pbi}/product.md"
+    assert hc.workflow(changed, "lite")["steps"][0]["id"] == "product"
+    assert raw(changed, "requirements")["outputs"][0]["path"] == "specs/{pbi}/requirements.md"
 
 
 def test_a_code_step_is_found_by_its_outputs_not_its_name(cfg):
     assert hc.is_code_role(cfg, "implement") and not hc.is_code_role(cfg, "quality")
-    assert hc.task_step(cfg) == "implement" and hc.first_step(cfg) == "product"
+    assert hc.task_step(cfg) == "implement" and hc.first_step(cfg) == "requirements"
     lite = hc.resolve({**copy.deepcopy(cfg), "workflow": "lite"})
     assert hc.is_code_role(lite, "build") and hc.branch_template(lite, "build") == "feature/{pbi}"
     assert hc.role_for_branch(lite, "feature/7") == {"role": "build", "pbi": "7", "task": None}
     assert hc.role_for_branch(cfg, "feature/7-T-02") == {"role": "implement", "pbi": "7", "task": "T-02"}
     assert hc.role_for_branch(cfg, "spec/7/requirements") == {"role": "requirements", "pbi": "7", "task": None}
     assert hc.role_for_branch(cfg, "main") is None
-    assert hc.needs_code(cfg, "solution") and hc.needs_code(cfg, "quality") and not hc.needs_code(cfg, "plan")
+    assert hc.needs_code(cfg, "plan") and hc.needs_code(cfg, "quality") and not hc.needs_code(cfg, "requirements")
 
 
 def test_two_steps_may_write_one_path_in_different_workflows_only(cfg):
@@ -221,12 +222,12 @@ def test_the_instructions_follow_the_role_of_the_step(cfg):
     assert "conventional.md" in names(cfg, "implement") and "conventional.md" not in names(cfg, "requirements")
     lite = hc.resolve({**copy.deepcopy(cfg), "workflow": "lite"})
     assert {"conventional.md", "gitflow.md"} <= names(lite, "build")      # a code step gets the dev instructions
-    assert names(lite, "product") == names(cfg, "product")
+    assert "conventional.md" not in names(lite, "product")
 
 
 def test_every_role_has_a_label_a_full_title_and_an_agent(cfg):
     assert cfg["role_pool"]["po"]["title"] == "Product Owner" and cfg["role_pool"]["pe"]["title"] == "Product Engineer"
-    assert hc.role_title(cfg, "solution") == "Solution Architect"
+    assert hc.role_title(cfg, "adr") == "Solution Architect"
     bad = copy.deepcopy(cfg)
     del bad["role_pool"]["ba"]["title"]
     assert any("roles.ba: needs a `title`" in e for e in hc.check_config(bad))

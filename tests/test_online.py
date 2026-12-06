@@ -35,12 +35,12 @@ def ctx(cfg, repo, role, gh, task=None):
 
 
 def all_roles(repo, merge_role):
-    for r in ("product", "requirements", "solution", "plan", "test-spec"):
+    for r in ("requirements", "plan", "adr", "test-spec"):
         merge_role(repo, r)
 
 
 def test_e3_needs_green_ci(specs_repo, merge_role, cfg):
-    merge_role(specs_repo, "product")
+    merge_role(specs_repo, "requirements")
     assert e3_validators_green.run(ctx(cfg, specs_repo, "requirements", FakeGitHub(ci="success"))).status == "PASS"
     res = e3_validators_green.run(ctx(cfg, specs_repo, "requirements", FakeGitHub(ci="failure")))
     assert res.status == "FAIL" and "CI=failure" in res.detail
@@ -77,20 +77,20 @@ def test_route_label_review_and_dispatch(specs_repo, merge_role, cfg):
     all_roles(specs_repo, merge_role)
     assert steps.route_event(cfg, specs_repo, "issues", {
         "action": "labeled", "label": {"name": "ready"}, "issue": {"number": 123}}) == [
-        {"role": "product", "pbi": "123", "task": "", "pr_number": ""}]
+        {"role": "requirements", "pbi": "123", "task": "", "pr_number": ""}]
     assert steps.route_event(cfg, specs_repo, "issues", {
         "action": "labeled", "label": {"name": "bug"}, "issue": {"number": 123}}) == []
     review = {"review": {"state": "changes_requested"},
-              "pull_request": {"number": 45, "head": {"ref": "spec/123/solution"}}}
+              "pull_request": {"number": 45, "head": {"ref": "spec/123/adr"}}}
     assert steps.route_event(cfg, specs_repo, "pull_request_review", review) == [
-        {"role": "solution", "pbi": "123", "task": "", "pr_number": "45"}]
+        {"role": "adr", "pbi": "123", "task": "", "pr_number": "45"}]
     jobs = steps.route_event(cfg, specs_repo, "repository_dispatch", {
         "action": "harness-code-merged", "client_payload": {"pbi": "123", "task": "T-01"}})
     assert [(j["role"], j["task"]) for j in jobs] == [("implement", "T-02"), ("quality", "")]
 
 
 def test_route_push_marks_stale_and_reruns(specs_repo, merge_role, cfg):
-    for r in ("product", "requirements", "solution"):
+    for r in ("requirements", "plan", "adr"):
         merge_role(specs_repo, r)
     before = git(specs_repo, "rev-parse", "HEAD").strip()
     p = specs_repo / "specs" / PBI / "requirements.md"
@@ -99,7 +99,7 @@ def test_route_push_marks_stale_and_reruns(specs_repo, merge_role, cfg):
     jobs = steps.route_event(cfg, specs_repo, "push", {
         "before": before, "after": "HEAD", "head_commit": {"message": "docs(specs): change"}},
         push_stale=False)
-    assert ("solution", "") in [(j["role"], j["task"]) for j in jobs]
-    assert "status: stale" in (specs_repo / "specs" / PBI / "solution.md").read_text()
+    assert ("adr", "") in [(j["role"], j["task"]) for j in jobs]
+    assert "status: stale" in (specs_repo / "specs" / PBI / "adr-log.md").read_text()
     assert steps.route_event(cfg, specs_repo, "push", {
         "before": before, "after": "HEAD", "head_commit": {"message": steps.STALE_SUBJECT}}) == []

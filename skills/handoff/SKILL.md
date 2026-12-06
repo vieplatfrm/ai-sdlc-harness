@@ -2,7 +2,17 @@
 name: handoff
 description: Answer the requests that earlier roles passed to your role. Use when your prompt names open handoffs in specs/<pbi>/handoffs.md. Do each request or decline it, then write one answer per handoff to .harness/handoff-answers.json.
 ---
-# Answer your handoffs
+# Handoffs: ask a later step, and answer your own
+
+## Ask a later step (a normal run)
+You need work from a later step, for example the TL needs an ADR from the SA. Write `.harness/handoffs.json`:
+
+```json
+[{"to": "adr", "request": "Choose the cart storage: session, database or cache. Affects PBI 3 and 4."}]
+```
+`to` is a later step that writes to the specs repo. One line each, 200 characters or fewer. The harness adds each request to `handoffs.md` when it commits (an open request that is already there is not added twice). Write no file if you have nothing to ask. The Stop hook checks the file.
+
+## Answer your handoffs
 
 A reviewer asked an earlier role for work that your role owns. That role passed the request to you.
 The harness keeps the requests in `specs/<pbi>/handoffs.md`. Only the harness writes that file.

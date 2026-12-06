@@ -21,8 +21,8 @@ def status(report, check_id):
 
 
 def test_ready_offline_is_partial_never_pass(specs_repo, merge_role):
-    merge_role(specs_repo, "product")
-    code, rep = entry(specs_repo, "requirements")
+    merge_role(specs_repo, "requirements")
+    code, rep = entry(specs_repo, "plan")
     assert code == 0
     assert rep["result"] == "PASS (partial)"
     for cid in ("E3", "E8"):
@@ -32,7 +32,7 @@ def test_ready_offline_is_partial_never_pass(specs_repo, merge_role):
 
 
 def test_missing_input_blocks(specs_repo):
-    code, rep = entry(specs_repo, "solution")
+    code, rep = entry(specs_repo, "plan")
     assert code == 1
     assert rep["result"] == "NOT READY"
     assert status(rep, "E1")["status"] == "FAIL"
@@ -40,42 +40,42 @@ def test_missing_input_blocks(specs_repo):
 
 
 def test_stale_input_blocks(specs_repo, merge_role):
-    merge_role(specs_repo, "product")
     merge_role(specs_repo, "requirements")
-    # product.md changes after requirements.md was built from it.
-    p = specs_repo / "specs" / PBI / "product.md"
+    merge_role(specs_repo, "plan")
+    # requirements.md changes after plan.md was built from it.
+    p = specs_repo / "specs" / PBI / "requirements.md"
     p.write_text(p.read_text().replace("Fewer account takeovers.",
                                        "Fewer account takeovers and fewer support calls."))
-    git(specs_repo, "commit", "-qam", "docs(specs): change product")
-    code, rep = entry(specs_repo, "solution")
+    git(specs_repo, "commit", "-qam", "docs(specs): change requirements")
+    code, rep = entry(specs_repo, "adr")
     assert code == 1
     e5 = status(rep, "E5")
-    assert e5["status"] == "FAIL" and "older product.md" in e5["detail"]
+    assert e5["status"] == "FAIL" and "older requirements.md" in e5["detail"]
 
 
 def test_draft_and_undecided_question_block(specs_repo, merge_role):
-    merge_role(specs_repo, "product")
-    p = specs_repo / "specs" / PBI / "product.md"
+    merge_role(specs_repo, "requirements")
+    p = specs_repo / "specs" / PBI / "requirements.md"
     p.write_text(fm.update(p.read_text(), status="draft", decisions={}))
     git(specs_repo, "commit", "-qam", "docs(specs): draft")
-    code, rep = entry(specs_repo, "requirements")
+    code, rep = entry(specs_repo, "plan")
     assert code == 1
     assert "status=draft" in status(rep, "E2")["detail"]
     assert "Q1 has no decision" in status(rep, "E4")["detail"]
 
 
 def test_trace_gate_e6(specs_repo, merge_role):
-    for r in ("product", "requirements", "solution"):
-        merge_role(specs_repo, r)
+    merge_role(specs_repo, "requirements")
     merge_role(specs_repo, "plan", edit=lambda d: (d / "plan.md").write_text(
         (d / "plan.md").read_text().replace("| REQ-02 | T-02 | S |", "| REQ-01 | T-02 | S |")))
+    merge_role(specs_repo, "adr")
     code, rep = entry(specs_repo, "test-spec")
     assert code == 1
     assert "REQ-02 not in plan.md" in status(rep, "E6")["detail"]
 
 
 def test_dev_needs_task_join(specs_repo, merge_role):
-    for r in ("product", "requirements", "solution", "plan", "test-spec"):
+    for r in ("requirements", "plan", "adr", "test-spec"):
         merge_role(specs_repo, r)
     code, rep = entry(specs_repo, "implement")
     assert code == 1 and "--task" in status(rep, "E7")["detail"]
@@ -88,7 +88,7 @@ def test_dev_needs_task_join(specs_repo, merge_role):
 
 
 def test_qe2_join_needs_github(specs_repo, merge_role):
-    for r in ("product", "requirements", "solution", "plan", "test-spec"):
+    for r in ("requirements", "plan", "adr", "test-spec"):
         merge_role(specs_repo, r)
     code, rep = entry(specs_repo, "quality")
     assert code == 0 and rep["result"] == "PASS (partial)"
@@ -96,7 +96,7 @@ def test_qe2_join_needs_github(specs_repo, merge_role):
 
 
 def test_human_table_output(specs_repo):
-    proc = subprocess.run(GATE + ["entry", "--role", "solution", "--pbi", PBI, "--repo", str(specs_repo),
+    proc = subprocess.run(GATE + ["entry", "--role", "plan", "--pbi", PBI, "--repo", str(specs_repo),
                                   "--offline"], capture_output=True, text=True)
     assert proc.returncode == 1
     assert "result: NOT READY" in proc.stdout
@@ -111,7 +111,7 @@ def test_usage_error_exit_2(specs_repo):
 
 def test_audit_dir_gets_gate_json_and_event(specs_repo, tmp_path):
     audit = tmp_path / "audit" / "run1"
-    code, _ = entry(specs_repo, "solution", "--audit-dir", str(audit))
+    code, _ = entry(specs_repo, "plan", "--audit-dir", str(audit))
     assert code == 1
     assert json.loads((audit / "gate.json").read_text())["result"] == "NOT READY"
     ev = json.loads((audit / "events.jsonl").read_text().splitlines()[0])
@@ -119,64 +119,65 @@ def test_audit_dir_gets_gate_json_and_event(specs_repo, tmp_path):
 
 
 def test_stale_propagation_follows_upstream(specs_repo, merge_role, cfg):
-    for r in ("product", "requirements", "solution", "plan"):
+    for r in ("requirements", "plan", "adr"):
         merge_role(specs_repo, r)
     p = specs_repo / "specs" / PBI / "requirements.md"
     p.write_text(p.read_text().replace("Only failed logins in a row count.",
                                        "Only failed logins in a row count here."))
     git(specs_repo, "commit", "-qam", "docs(specs): change requirements")
     result = ops.stale(cfg, specs_repo, PBI, "main", write=True)
-    assert result == ["adr/ADR-01.md", "plan.md", "solution.md"]
+    assert result == ["adr-log.md", "plan.md"]
     assert fm.parse((specs_repo / "specs" / PBI / "plan.md").read_text())["status"] == "stale"
 
 
 def test_next_roles(specs_repo, merge_role, cfg):
-    for r in ("product", "requirements", "solution", "plan"):
+    for r in ("requirements", "plan", "adr"):
         merge_role(specs_repo, r)
     nxt = ops.next_roles(cfg, specs_repo, PBI, "main", [f"specs/{PBI}/plan.md"])
-    assert [n["role"] for n in nxt] == ["test-spec", "implement", "implement", "implement", "quality"]
+    assert [n["role"] for n in nxt] == ["adr", "test-spec", "implement", "implement", "implement", "quality"]
     assert [n["task"] for n in nxt if n["role"] == "implement"] == ["T-01", "T-02", "T-03"]
 
 
 def test_scope_p1(specs_repo, merge_role, cfg):
-    merge_role(specs_repo, "product")
-    git(specs_repo, "checkout", "-q", "-b", "spec/123/requirements")
     merge_role(specs_repo, "requirements")
-    assert ops.scope(cfg, "requirements", PBI, specs_repo, "main") == []
-    (specs_repo / "specs" / PBI / "product.md").write_text("changed\n")
+    git(specs_repo, "checkout", "-q", "-b", "spec/123/plan")
+    merge_role(specs_repo, "plan")
+    assert ops.scope(cfg, "plan", PBI, specs_repo, "main") == []
+    (specs_repo / "specs" / PBI / "requirements.md").write_text("changed\n")
     git(specs_repo, "commit", "-qam", "docs: unrelated edit")
-    assert ops.scope(cfg, "requirements", PBI, specs_repo, "main") == [f"specs/{PBI}/product.md"]
+    assert ops.scope(cfg, "plan", PBI, specs_repo, "main") == [f"specs/{PBI}/requirements.md"]
 
 
 def test_stamp_writes_upstream_shas(specs_repo, merge_role):
-    merge_role(specs_repo, "product")
     merge_role(specs_repo, "requirements")
-    front = fm.parse((specs_repo / "specs" / PBI / "requirements.md").read_text())
-    want = git(specs_repo, "rev-parse", f"HEAD~1:specs/{PBI}/product.md").strip()
-    assert front["upstream"] == {"product.md": want}
-    assert front["artifact"] == "requirements" and front["status"] == "approved"
-    product = fm.parse((specs_repo / "specs" / PBI / "product.md").read_text())
-    assert product["decisions"] == {"Q1": "A (default)"}
+    merge_role(specs_repo, "plan")
+    front = fm.parse((specs_repo / "specs" / PBI / "plan.md").read_text())
+    want = git(specs_repo, "rev-parse", f"HEAD~1:specs/{PBI}/requirements.md").strip()
+    assert front["upstream"]["requirements.md"] == want and set(front["upstream"]) == {
+        "requirements.md", "project:architecture.md"}
+    assert front["artifact"] == "plan" and front["status"] == "approved"
+    requirements = fm.parse((specs_repo / "specs" / PBI / "requirements.md").read_text())
+    assert requirements["decisions"] == {"Q1": "A (default)"}
 
 
 def test_ci_specs_pr(specs_repo, merge_role, tmp_path):
-    merge_role(specs_repo, "product")
-    git(specs_repo, "checkout", "-q", "-b", "spec/123/requirements")
     merge_role(specs_repo, "requirements")
+    git(specs_repo, "checkout", "-q", "-b", "spec/123/plan")
+    merge_role(specs_repo, "plan")
     body = tmp_path / "body.md"
     body.write_text((ROOT / "tests/fixtures/specs/123/pr-description.md").read_text())
     args = ["ci", "--kind", "specs", "--repo", str(specs_repo), "--base", "main",
-            "--branch", "spec/123/requirements", "--pr-body-file", str(body)]
+            "--branch", "spec/123/plan", "--pr-body-file", str(body)]
     proc = subprocess.run(GATE + args, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     # A draft and an out-of-scope change both fail the PR.
-    p = specs_repo / "specs" / PBI / "requirements.md"
+    p = specs_repo / "specs" / PBI / "plan.md"
     p.write_text(fm.update(p.read_text(), status="draft"))
-    (specs_repo / "specs" / PBI / "product.md").write_text("changed\n")
+    (specs_repo / "specs" / PBI / "requirements.md").write_text("changed\n")
     git(specs_repo, "commit", "-qam", "docs: more")
     proc = subprocess.run(GATE + args, capture_output=True, text=True)
     assert proc.returncode == 1
-    assert "status is draft" in proc.stdout and "may not change specs/123/product.md" in proc.stdout
+    assert "status is draft" in proc.stdout and "may not change specs/123/requirements.md" in proc.stdout
 
 
 def test_ci_code_pr_reads_config_from_the_specs_repo(specs_repo, tmp_path):
@@ -203,8 +204,8 @@ def test_ci_code_pr_reads_config_from_the_specs_repo(specs_repo, tmp_path):
 def test_exit_stamp_writes_the_harness_front_matter_first(specs_repo, merge_role):
     """G40: an agent's self-check failed on front matter only the harness writes."""
     from tests.conftest import FIXTURES
-    merge_role(specs_repo, "product")
     dst = specs_repo / "specs" / PBI / "requirements.md"
+    dst.parent.mkdir(parents=True, exist_ok=True)
     text = (FIXTURES / "requirements.md").read_text()
     dst.write_text(fm.split(text)[1] if text.startswith("---") else text)   # as the agent writes it
 

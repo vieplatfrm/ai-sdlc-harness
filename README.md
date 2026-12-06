@@ -5,7 +5,7 @@ GitHub Issue to a feature on `develop`. Humans decide only at PR gates. Hooks an
 goes into a hash-chained audit log. The design is in [docs/plan.md](docs/plan.md).
 
 ```
-PBI (label: ready) ─▶ [PO] product.md ─▶ [BA] requirements.md ─▶ [SA] solution.md ─▶ [TL] plan.md
+PBI (label: ready) ─▶ [BA] requirements.md ─▶ [TL] plan.md (design + tasks) ─▶ [SA] adr-log.md + ADRs
                    ─▶ [QE-1] test-spec.md ─▶ [Dev] feature/<pbi>-<task> ─▶ [QE-2] quality-report.md
 each arrow = human merge ─▶ entry gate (E1–E8) ─▶ role agent ─▶ exit validators ─▶ PR
 ```
@@ -150,7 +150,7 @@ ship with the harness:
 
 | Workflow | Steps (id: role) | Use |
 |---|---|---|
-| `sdlc` (default) | product: PO, requirements: BA, solution: SA, plan: TL, test-spec: QE-1, implement: Dev (one run for each task), quality: QE-2, deploy: DevOps, demo: BA | The full chain with specs, plan, test spec, quality report, deployment and demo |
+| `sdlc` (default) | requirements: BA, plan: TL, adr: SA, test-spec: QE-1, implement: Dev (one run for each task), quality: QE-2, deploy: DevOps, demo: BA | The full chain: requirements, plan with the detailed design, ADRs, test spec, quality report, deployment and demo |
 | `lite` | product: PO, build: PE | The PO writes the product file. The Product Engineer designs, builds and tests the whole PBI in one code PR (`feature/<pbi>`, notes in `docs/engineering/<pbi>.md`) |
 
 Set `workflow: lite` in `harness-overrides.yaml` to use the small one. The step id names the branch
@@ -172,16 +172,28 @@ with too few questions, a default without a reason, or a question that nothing u
 brief. The architecture step waits until the questions are decided. A project runs one extra workflow before its PBIs. It has
 two steps on the pseudo PBI `_project` (files in `specs/_project/`): `brief` (PO) writes `brief.md` with the goals, scope,
 quality targets and a table of PBIs (`P-nn`, title, summary, priority, depends on); `architecture` (SA) needs the merged
-brief and writes `architecture.md` with the context, containers, **deployment model** (environments, hosting, how to
-deploy, configuration, secrets, provisioning, what a deployment request looks like) and the decisions, plus ADRs. Start it
+brief and writes `architecture.md` in the **4+1 views** (scenarios, logical, development, process and physical; the
+physical view holds the **deployment model**: environments, hosting, how to deploy, configuration, secrets, provisioning,
+what a deployment request looks like), the STRIDE threats and the decisions, plus the ADRs. Start it
 with **`harness project init "<mission>"`**: it opens the project issue from your mission (labelled `ready`, with a hidden
 marker that the harness finds again, so no configuration is needed) and runs the project workflow in the watch loop. Options:
 `--file FILE` (or `-` for stdin) for a longer mission, `--no-run` to only open the issue, `--dry-run` to print it. Run it
 again to continue the same project (no second issue). `harness orchestrate --project` runs the loop without opening an issue;
 `project.issue` in `harness-overrides.yaml` still wins when it is set. When the brief is merged, the loop opens one issue for each
 PBI row, without the `ready` label (a hidden marker makes a rerun safe); a person starts each PBI with `ready`. In the
-`sdlc` workflow, `solution` and `deploy` list `project:architecture.md` as an input, so no PBI reaches `solution` before the
-architecture is merged, and the SA of a PBI records only what differs from it. A project issue is completed like a PBI.
+`sdlc` workflow, `plan` and `deploy` list `project:architecture.md` as an input, so no PBI reaches `plan` before the
+architecture is merged, and the TL records only what differs from it. A project issue is completed like a PBI.
+
+**Standard artifacts.** Each kind of document has one owner and one place.
+- `requirements.md` (BA) holds the product part (problem, value, scope, user stories, Definition of Ready) and the
+  requirements (REQ, Gherkin, quality targets). The PBI issue comes from the project brief, so there is no separate product step.
+- `specs/_project/architecture.md` (SA) is the 4+1 architecture of the project. `plan.md` (TL) is the detailed design of
+  one PBI (approach, components and interfaces, data, behaviour, threats, quality answers) followed by the tasks `T-nn`.
+- **ADRs are only in `specs/_project/adr/`, and only the SA writes them.** The TL does not decide a hard-to-reverse choice
+  in the plan: it lists an **ADR request** and writes it to `.harness/handoffs.json` (`[{"to": "adr", "request": "..."}]`).
+  The harness records it in `handoffs.md`. The `adr` step (SA) answers each request, creates or updates the ADR, and writes
+  `adr-log.md` (one row for each request: handoff, ADR, `created` or `updated`; or `N/A: no ADR is needed, because ...`).
+  The validator `adr_log` checks that each ADR file exists. `test-spec` waits for `adr`.
 
 **Deploy and demo (`sdlc`).** After the quality report, the `deploy` step (DevOps Engineer) deploys the merged code with
 `commands.deploy` and `commands.smoke` of the code repo (`harness-overrides.yaml`), and writes `specs/<pbi>/deployment.md`.

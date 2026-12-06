@@ -26,21 +26,21 @@ def select(cfg: dict, role: str) -> list[Path]:
     prod = i.get("product") or {}
     for key, default in (("stories", "user-story"), ("ready", "dor"), ("check", "invest")):
         if prod.get(key, default):
-            add(f"product/{prod.get(key, default)}.md", "po")
+            add(f"product/{prod.get(key, default)}.md", "po", "po-brief", "ba")
     req = i.get("requirements") or {}
     add(f"requirements/{req.get('format', 'gherkin')}.md", "ba", "qe1", "dev")
     add(f"requirements/{req.get('quality', 'iso29148')}.md", "ba")
-    add(f"requirements/{req.get('nfr_model', 'iso25010')}.md", "ba", "sa", "qe1", "qe2")
+    add(f"requirements/{req.get('nfr_model', 'iso25010')}.md", "ba", "tl", "sa-architecture", "qe1", "qe2")
     sol = i.get("solution_design") or {}
-    add(f"solution/{sol.get('views', '4plus1')}.md", "sa")
-    add(f"solution/adr-{sol.get('decisions', 'madr')}.md", "sa")
+    add(f"solution/{sol.get('views', '4plus1')}.md", "sa-architecture", "tl")
+    add(f"solution/adr-{sol.get('decisions', 'madr')}.md", "sa", "sa-architecture", "tl")
     sec = i.get("security") or {}
-    add(f"security/{sec.get('threat_model', 'stride')}.md", "sa", "qe1", "qe2")
-    add("security/asvs.md", "sa", "qe1", "qe2")
+    add(f"security/{sec.get('threat_model', 'stride')}.md", "tl", "sa-architecture", "qe1", "qe2")
+    add("security/asvs.md", "tl", "sa-architecture", "qe1", "qe2")
     dia = i.get("diagrams") or {}
-    add(f"diagrams/{dia.get('notation', 'excalidraw')}.md", "ba", "sa", "tl")
+    add(f"diagrams/{dia.get('notation', 'excalidraw')}.md", "ba", "sa-architecture", "tl")
     for notation in set((dia.get("per_view") or {}).values()):
-        add(f"diagrams/{notation}.md", "sa")
+        add(f"diagrams/{notation}.md", "sa-architecture", "tl")
     if (i.get("planning") or {}).get("dod", True):
         add("planning/dod.md", "tl", "dev")
     add(f"testing/{(i.get('testing') or {}).get('model', 'pyramid')}.md", "qe1", "dev", "qe2")

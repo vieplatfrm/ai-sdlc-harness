@@ -15,26 +15,28 @@ from harness import runner
 from harness import runner_stages as rs
 from harness.audit import log as alog
 
-from .conftest import FIXTURES, PBI, git
+from .conftest import FIXTURES, PBI, git, merge_architecture
 
 FAKE_CLAUDE = """#!{python}
 import json, os, shutil, sys
 from pathlib import Path
 fixtures = Path(os.environ["FAKE_FIXTURES"])
 assert "GITHUB_TOKEN" not in os.environ and "GH_TOKEN" not in os.environ, "token leaked to the agent"
-assert os.environ["HARNESS_ROLE"] == "product" and os.environ["HARNESS_HOME"]
+assert os.environ["HARNESS_ROLE"] == "requirements" and os.environ["HARNESS_HOME"]
 Path(os.environ["HARNESS_AUDIT_DIR"], "agent-argv.json").write_text(json.dumps(sys.argv[1:]))
 if os.environ.get("FAKE_WRITE", "1") == "1":
     out = Path("specs") / os.environ["HARNESS_PBI"]
     out.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(fixtures / "product.md", out / "product.md")
+    shutil.copyfile(fixtures / "requirements.md", out / "requirements.md")
     Path(".harness").mkdir(exist_ok=True)
     if os.environ.get("FAKE_PRDESC", "1") == "1":
         shutil.copyfile(fixtures / "pr-description.md", ".harness/pr-description.md")
+    if os.environ.get("FAKE_NEW_HANDOFFS"):
+        Path(".harness/handoffs.json").write_text(os.environ["FAKE_NEW_HANDOFFS"])
     if os.environ.get("FAKE_ANSWERS"):
         Path(".harness/handoff-answers.json").write_text(os.environ["FAKE_ANSWERS"])
 print(json.dumps({{"type": "assistant", "message": {{"content": [
-    {{"type": "tool_use", "name": "Write", "input": {{"file_path": "specs/123/product.md"}}}}]}}}}))
+    {{"type": "tool_use", "name": "Write", "input": {{"file_path": "specs/123/requirements.md"}}}}]}}}}))
 print(json.dumps({{"type": "result", "subtype": "success", "num_turns": 3, "total_cost_usd": 0.12,
                   "usage": {{"input_tokens": 100, "output_tokens": 50}}}}))
 """
@@ -73,8 +75,10 @@ class FakeAdapter:
 
 
 @pytest.fixture
-def env(specs_repo, tmp_path, monkeypatch):
-    """Specs repo with a bare origin, fake claude, fake adapter, audit folder in tmp."""
+def env(specs_repo, tmp_path, monkeypatch, cfg):
+    """Specs repo with a bare origin, fake claude, fake adapter, audit folder in tmp.
+    The project brief and architecture are merged: the PBI steps read them."""
+    merge_architecture(cfg, specs_repo)
     origin = tmp_path / "origin.git"
     git(tmp_path, "init", "-q", "--bare", str(origin))
     git(specs_repo, "remote", "add", "origin", str(origin))
@@ -108,24 +112,24 @@ def only_run(audit: Path) -> runner.RunContext:
 
 
 def test_run_po_end_to_end(env):
-    code = runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
+    code = runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
     assert code == 0
     ctx = only_run(env["audit"])
     assert ctx.stages["gate"]["ready"] is True
-    assert ctx.stages["prepare"]["branch"] == f"spec/{PBI}/product"
+    assert ctx.stages["prepare"]["branch"] == f"spec/{PBI}/requirements"
     assert ctx.stages["agent"]["exit_code"] == 0
     assert ctx.stages["finish"]["outcome"] == "pr_opened"
 
     # The harness committed and pushed the output, and opened the PR.
-    assert git(env["origin"], "ls-tree", "--name-only", "-r", f"spec/{PBI}/product").split() == \
-        ["README.md", f"specs/{PBI}/product.md"]
+    tree = git(env["origin"], "ls-tree", "--name-only", "-r", f"spec/{PBI}/requirements").split()
+    assert [f for f in tree if f.startswith(f"specs/{PBI}/")] == [f"specs/{PBI}/requirements.md"]   # + the project files
     names = env["adapter"].names()
     assert names.index("get_item") < names.index("open_pr")
-    assert ("set_status", "in_review", "PO") in env["adapter"].calls
+    assert ("set_status", "in_review", "BA") in env["adapter"].calls
 
     # Headless agent call, same flags as CI, prompt from the stage.
     argv = json.loads((Path(ctx.audit_dir) / "agent-argv.json").read_text())
-    assert argv[argv.index("--agent") + 1] == "sdlc-harness:po"
+    assert argv[argv.index("--agent") + 1] == "sdlc-harness:ba"
     assert "-p" in argv and "bypassPermissions" in argv and "stream-json" in argv
     assert argv[argv.index("-p") + 1].startswith(f"Run your harness step for PBI #{PBI}.")
     # Isolated session: no user settings, no MCP servers or connectors (G29).
@@ -142,17 +146,17 @@ def test_run_po_end_to_end(env):
 def test_gate_not_ready_waits_and_stops(env, monkeypatch):
     from harness.gates import github_client
     monkeypatch.setattr(github_client.GitHub, "from_env", classmethod(lambda cls: None))
-    code = runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"])])
+    code = runner.main(["run", "--role", "plan", "--pbi", PBI, "--repo", str(env["repo"])])
     assert code == 1
     ctx = only_run(env["audit"])
     assert ctx.stages["gate"]["ready"] is False and "prepare" not in ctx.stages
     assert ("set_label", "harness:waiting", True) in env["adapter"].calls
-    assert ("set_status", "waiting", "BA") in env["adapter"].calls
+    assert ("set_status", "waiting", "TL") in env["adapter"].calls
 
 
 def test_stages_one_by_one_without_run_id(env):
     repo = ["--repo", str(env["repo"])]
-    who = ["--role", "product", "--pbi", PBI]
+    who = ["--role", "requirements", "--pbi", PBI]
     assert runner.main(["gate", *who, *repo, "--offline"]) == 0
     assert runner.main(["prepare", *who, *repo]) == 0
     assert runner.main(["agent", *who, *repo]) == 0
@@ -160,14 +164,14 @@ def test_stages_one_by_one_without_run_id(env):
     ctx = only_run(env["audit"])
     assert ctx.stages["finish"]["outcome"] == "committed"
     assert "open_pr" not in env["adapter"].names()
-    assert git(env["repo"], "log", "-1", "--format=%s", f"spec/{PBI}/product").strip() == \
-        f"docs(specs): PO output for PBI #{PBI}"
+    assert git(env["repo"], "log", "-1", "--format=%s", f"spec/{PBI}/requirements").strip() == \
+        f"docs(specs): BA output for PBI #{PBI}"
     # A finished run is not picked up again.
     assert runner.main(["agent", *who, *repo]) == 2
 
 
 def test_stage_order_is_enforced(env):
-    who = ["--role", "product", "--pbi", PBI, "--repo", str(env["repo"])]
+    who = ["--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"])]
     assert runner.main(["gate", *who, "--offline"]) == 0
     assert runner.main(["finish", *who]) == 2   # prepare has not run
 
@@ -181,7 +185,7 @@ def test_needs_human_from_stop_hook_opens_no_pr(env, monkeypatch):
         return code
 
     monkeypatch.setattr(runner, "stage_agent", agent_then_fail)
-    code = runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
+    code = runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
     assert code == 1
     assert "open_pr" not in env["adapter"].names()
     assert ("set_label", "needs-human", True) in env["adapter"].calls
@@ -190,7 +194,7 @@ def test_needs_human_from_stop_hook_opens_no_pr(env, monkeypatch):
 
 def test_no_output_needs_human(env, monkeypatch):
     monkeypatch.setenv("FAKE_WRITE", "0")
-    code = runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
+    code = runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
     assert code == 1
     assert only_run(env["audit"]).stages["finish"]["outcome"] == "needs_human"
 
@@ -208,37 +212,37 @@ def test_your_clone_is_not_touched(env):
     (repo / "notes.txt").write_text("untracked\n")
     before = git(repo, "status", "--porcelain")
 
-    code = runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(repo), "--offline"])
+    code = runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(repo), "--offline"])
     assert code == 0
     assert git(repo, "branch", "--show-current").strip() == "my-work"
     assert git(repo, "status", "--porcelain") == before
     assert (repo / "README.md").read_text() == "local edit\n"
-    assert not (repo / "specs").exists()
+    assert not (repo / "specs" / PBI).exists()
 
     # After the PR the worktree is gone; the work branch stays in the clone.
     ctx = only_run(env["audit"])
     assert ctx.stages["finish"]["worktree"] == "removed"
     assert not Path(ctx.work_dir).exists()
     assert worktree_paths(repo) == [repo.resolve()]
-    assert f"specs/{PBI}/product.md" in git(repo, "ls-tree", "-r", "--name-only", f"spec/{PBI}/product")
+    assert f"specs/{PBI}/requirements.md" in git(repo, "ls-tree", "-r", "--name-only", f"spec/{PBI}/requirements")
 
 
 def test_agent_runs_in_the_worktree(env):
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline",
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline",
                         "--no-pr"]) == 0
     ctx = only_run(env["audit"])
     work = Path(ctx.work_dir)
     assert work.parent == env["work"] and Path(ctx.specs_dir) == work / "specs"
     assert ctx.specs_clone == str(env["repo"].resolve())
-    assert (work / "specs" / "specs" / PBI / "product.md").is_file()      # written by the agent there
-    assert git(work / "specs", "branch", "--show-current").strip() == f"spec/{PBI}/product"
+    assert (work / "specs" / "specs" / PBI / "requirements.md").is_file()      # written by the agent there
+    assert git(work / "specs", "branch", "--show-current").strip() == f"spec/{PBI}/requirements"
     assert (work / "specs" / ".harness" / "pbi.json").is_file()
     assert git(work / "specs", "status", "--porcelain").strip() == ""     # output committed, .harness/ ignored
 
 
 def test_no_pr_keeps_the_worktree_and_clean_removes_it(env, capsys):
     repo = ["--repo", str(env["repo"])]
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, *repo, "--offline", "--no-pr"]) == 0
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, *repo, "--offline", "--no-pr"]) == 0
     ctx = only_run(env["audit"])
     assert Path(ctx.work_dir).is_dir()
     assert "kept" in capsys.readouterr().out
@@ -249,7 +253,7 @@ def test_no_pr_keeps_the_worktree_and_clean_removes_it(env, capsys):
 
 def test_clean_keeps_unfinished_runs_unless_all(env):
     repo = ["--repo", str(env["repo"])]
-    who = ["--role", "product", "--pbi", PBI, *repo]
+    who = ["--role", "requirements", "--pbi", PBI, *repo]
     assert runner.main(["gate", *who, "--offline"]) == 0
     assert runner.main(["prepare", *who]) == 0
     ctx = only_run(env["audit"])
@@ -262,13 +266,13 @@ def test_clean_keeps_unfinished_runs_unless_all(env):
 def test_a_new_run_replaces_a_kept_worktree(env, monkeypatch):
     monkeypatch.setenv("FAKE_WRITE", "0")      # first run: no output → needs_human, worktree kept
     repo = ["--repo", str(env["repo"])]
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, *repo, "--offline", "--run-id", "first"]) == 1
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, *repo, "--offline", "--run-id", "first"]) == 1
     first = runner.RunContext.load(env["audit"] / "first")
     assert Path(first.work_dir).is_dir()
-    assert git(Path(first.specs_dir), "branch", "--show-current").strip() == f"spec/{PBI}/product"
+    assert git(Path(first.specs_dir), "branch", "--show-current").strip() == f"spec/{PBI}/requirements"
 
     monkeypatch.setenv("FAKE_WRITE", "1")      # second run of the same step takes the branch over
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, *repo, "--offline", "--run-id", "second"]) == 0
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, *repo, "--offline", "--run-id", "second"]) == 0
     assert not Path(first.work_dir).exists()
     assert runner.RunContext.load(env["audit"] / "second").stages["finish"]["outcome"] == "pr_opened"
 
@@ -276,18 +280,18 @@ def test_a_new_run_replaces_a_kept_worktree(env, monkeypatch):
 def test_branch_checked_out_in_your_clone(env, capsys):
     """You have the work branch checked out: the run works detached and still pushes it."""
     repo = env["repo"]
-    git(repo, "switch", "-q", "-c", f"spec/{PBI}/product")
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 0
+    git(repo, "switch", "-q", "-c", f"spec/{PBI}/requirements")
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 0
     out = capsys.readouterr().out
-    assert f"branch spec/{PBI}/product is checked out in {repo.resolve()}" in out
-    assert git(repo, "branch", "--show-current").strip() == f"spec/{PBI}/product"
-    assert f"specs/{PBI}/product.md" in git(env["origin"], "ls-tree", "-r", "--name-only", f"spec/{PBI}/product")
+    assert f"branch spec/{PBI}/requirements is checked out in {repo.resolve()}" in out
+    assert git(repo, "branch", "--show-current").strip() == f"spec/{PBI}/requirements"
+    assert f"specs/{PBI}/requirements.md" in git(env["origin"], "ls-tree", "-r", "--name-only", f"spec/{PBI}/requirements")
 
 
 def test_config_vars_reach_the_hooks_not_the_rest_of_env_file(env, monkeypatch):
     (env["repo"] / ".env").write_text("SECRET_THING=abc12345\nREPO_SPEC=specs\n")
     monkeypatch.delenv("REPO_SPEC")
-    ctx = runner.RunContext(role="product", pbi=PBI, task=None, pr_number=None, specs_dir=str(env["repo"]),
+    ctx = runner.RunContext(role="requirements", pbi=PBI, task=None, pr_number=None, specs_dir=str(env["repo"]),
                             code_dir=None, run_id="r1", audit_dir="/tmp/a", model="m",
                             specs_clone=str(env["repo"]))
     e = runner.agent_env(ctx, ctx.cfg())
@@ -301,18 +305,18 @@ def test_per_task_role_needs_task(env):
 
 def test_agent_env_drops_tokens(env, monkeypatch):
     monkeypatch.setenv("GH_TOKEN", "gho_x")
-    ctx = runner.RunContext(role="product", pbi=PBI, task=None, pr_number=None, specs_dir=str(env["repo"]),
+    ctx = runner.RunContext(role="requirements", pbi=PBI, task=None, pr_number=None, specs_dir=str(env["repo"]),
                             code_dir=None, run_id="r1", audit_dir="/tmp/a", model="m")
     e = runner.agent_env(ctx, ctx.cfg())
     assert "GITHUB_TOKEN" not in e and "GH_TOKEN" not in e
-    assert e["HARNESS_ROLE"] == "product" and e["HARNESS_AUDIT_DIR"] == "/tmp/a" and e["HARNESS_HOME"]
+    assert e["HARNESS_ROLE"] == "requirements" and e["HARNESS_AUDIT_DIR"] == "/tmp/a" and e["HARNESS_HOME"]
     assert os.environ["GITHUB_TOKEN"]  # the runner's own env keeps it for prepare/finish
 
 
 def test_live_line():
     assert runner.live_line({"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "name": "Write", "input": {"file_path": "specs/1/product.md"}}]}}) == \
-        "  → Write specs/1/product.md"
+        {"type": "tool_use", "name": "Write", "input": {"file_path": "specs/1/requirements.md"}}]}}) == \
+        "  → Write specs/1/requirements.md"
     blocked = runner.live_line({"type": "user", "message": {"content": [
         {"type": "tool_result", "is_error": True, "content": "harness: write outside outputs"}]}})
     assert blocked == "  ✗ harness: write outside outputs"
@@ -335,15 +339,15 @@ def test_every_agent_can_use_its_skills():
 def test_status_and_next(env, merge_role, capsys):
     args = ["--pbi", PBI, "--repo", str(env["repo"]), "--offline"]
     assert runner.main(["next", *args]) == 0
-    assert capsys.readouterr().out.strip() == f"harness run --role product --pbi {PBI}"
+    assert capsys.readouterr().out.strip() == f"harness run --role requirements --pbi {PBI}"
 
-    merge_role(env["repo"], "product")
+    merge_role(env["repo"], "requirements")
     git(env["repo"], "push", "-q", "origin", "main")
     git(env["repo"], "fetch", "-q", "origin")
     assert runner.main(["status", *args]) == 0
     out = capsys.readouterr().out
-    assert f"specs/{PBI}/product.md" in out and "done" in out
-    assert f"harness run --role requirements --pbi {PBI}" in out
+    assert f"specs/{PBI}/requirements.md" in out and "done" in out
+    assert f"harness run --role plan --pbi {PBI}" in out
 
 
 def test_status_does_not_offer_a_task_when_github_fails(env, monkeypatch, capsys):
@@ -355,7 +359,7 @@ def test_status_does_not_offer_a_task_when_github_fails(env, monkeypatch, capsys
     args = argparse.Namespace(pbi=PBI, repo=str(env["repo"]), offline=False, code_dir=None)
     monkeypatch.setattr(runner, "_pr_state", lambda gh, repo, branch: runner.UNKNOWN_PR)
     rows = runner.pbi_status(args)
-    po = next(r for r in rows if r["role"] == "product")
+    po = next(r for r in rows if r["role"] == "requirements")
     assert po["gate"].startswith("PR state not read") and not runner._actionable(po)
     assert runner._pr_state(Down(), "o/r", "b") == runner.UNKNOWN_PR
 
@@ -364,24 +368,24 @@ def test_status_does_not_offer_a_task_when_github_fails(env, monkeypatch, capsys
 
 def test_init_opens_a_pr_with_the_progress_file(env):
     assert runner.main(["init", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
-    assert git(env["origin"], "ls-tree", "--name-only", "-r", f"progress/{PBI}").split() == \
-        ["README.md", f"specs/{PBI}/progress.md"]
+    tree = git(env["origin"], "ls-tree", "--name-only", "-r", f"progress/{PBI}").split()
+    assert [f for f in tree if f.startswith(f"specs/{PBI}/")] == [f"specs/{PBI}/progress.md"]
     assert any(c[0] == "open_pr" and c[2] == f"progress/{PBI}" for c in env["adapter"].calls)
     text = git(env["origin"], "show", f"progress/{PBI}:specs/{PBI}/progress.md")
-    assert "Current step: PO (ready)" in text and "| BA | waiting |" in text
+    assert "Current step: BA (ready)" in text and "| TL | waiting |" in text
     git(env["repo"], "switch", "-q", "main")
     assert runner.main(["init", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
     assert [c for c in env["adapter"].calls if c[0] == "open_pr"].__len__() == 1   # the branch exists: no second PR
 
 
 def test_init_for_a_pbi_with_work_writes_the_live_state(env, merge_role):
-    """G60: `harness init` on PBI 1 (all steps done) wrote 'PO ready, the rest waiting'."""
-    merge_role(env["repo"], "product")
+    """G60: `harness init` on PBI 1 (all steps done) wrote 'BA ready, the rest waiting'."""
+    merge_role(env["repo"], "requirements")
     git(env["repo"], "push", "-q", "origin", "main")
     git(env["repo"], "fetch", "-q", "origin")
     assert runner.main(["init", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
     text = git(env["origin"], "show", f"progress/{PBI}:specs/{PBI}/progress.md")
-    assert "| PO | done |" in text and "Current step: BA (ready)" in text
+    assert "| BA | done |" in text and "Current step: TL (ready)" in text
 
 
 def test_role_pr_updates_the_progress_file(env):
@@ -391,13 +395,13 @@ def test_role_pr_updates_the_progress_file(env):
     git(env["repo"], "push", "-q", "origin", "main")
     git(env["repo"], "fetch", "-q", "origin")
     run_po(env)
-    text = git(env["origin"], "show", f"spec/{PBI}/product:specs/{PBI}/progress.md")
-    assert "| PO | in review | this PR |" in text and "Current step: PO (in review)" in text
+    text = git(env["origin"], "show", f"spec/{PBI}/requirements:specs/{PBI}/progress.md")
+    assert "| BA | in review | this PR |" in text and "Current step: BA (in review)" in text
 
 
 def test_role_pr_does_not_add_the_progress_file(env):
     run_po(env)    # no init PR merged: a second PR that adds the file would conflict
-    assert f"specs/{PBI}/progress.md" not in git(env["origin"], "ls-tree", "--name-only", "-r", f"spec/{PBI}/product")
+    assert f"specs/{PBI}/progress.md" not in git(env["origin"], "ls-tree", "--name-only", "-r", f"spec/{PBI}/requirements")
 
 
 def test_progress_state_mapping():
@@ -412,17 +416,17 @@ def test_progress_state_mapping():
 # ---------------------------------------------------------------- orchestration (G57)
 
 def rows_of(*gates):
-    roles = ["product", "requirements", "solution"]
+    roles = ["requirements", "plan", "adr"]
     return [{"role": r, "task": None, "artifact": "-", "status": "-", "pr": "#1 open" if g.startswith("in review") else "-",
              "gate": g} for r, g in zip(roles, gates)]
 
 
 def test_workflow_needs_hold_a_ready_step_back(env):
     cfg = hc.load_config(env["repo"])
-    rows = runner.apply_workflow(cfg, rows_of("in review", "READY", "READY"))   # product not merged yet
-    assert rows[1]["gate"] == "NOT READY: workflow: waits for product"
+    rows = runner.apply_workflow(cfg, rows_of("in review", "READY", "READY"))   # requirements not merged yet
+    assert rows[1]["gate"] == "NOT READY: workflow: waits for requirements"
     rows = runner.apply_workflow(cfg, rows_of("done", "READY", "READY"))
-    assert rows[1]["gate"] == "READY" and rows[2]["gate"].startswith("NOT READY: workflow: waits for requirements")
+    assert rows[1]["gate"] == "READY" and rows[2]["gate"].startswith("NOT READY: workflow: waits for plan")
 
 
 def test_plan_names_next_waiting_and_drift(env):
@@ -430,13 +434,13 @@ def test_plan_names_next_waiting_and_drift(env):
     cfg = hc.load_config(env["repo"])
     cmd = lambda pbi, r: f"harness run --role {r['role']} --pbi {pbi}"   # noqa: E731
     rows = rows_of("done", "in review: 1 to answer", "NOT READY: x")
-    record = progress.render("1", [{"step": "PO", "state": "in review", "pr": "#1", "artifact": "-", "note": ""},
-                                   {"step": "BA", "state": "ready", "pr": "-", "artifact": "-", "note": ""}])
+    record = progress.render("1", [{"step": "BA", "state": "in review", "pr": "#1", "artifact": "-", "note": ""},
+                                   {"step": "TL", "state": "ready", "pr": "-", "artifact": "-", "note": ""}])
     p = orchestrate.plan(cfg, "1", rows, record, cmd)
-    assert p["next"] == [] and p["waiting"][0]["step"] == "BA" and "answer" in p["waiting"][0]["what"]
-    assert {"step": "PO", "recorded": "in review", "live": "done"} in p["drift"]
+    assert p["next"] == [] and p["waiting"][0]["step"] == "TL" and "answer" in p["waiting"][0]["what"]
+    assert {"step": "BA", "recorded": "in review", "live": "done"} in p["drift"]
     ready = orchestrate.plan(cfg, "1", rows_of("done", "READY", "NOT READY: x"), record, cmd)
-    assert ready["next"][0]["command"] == "harness run --role requirements --pbi 1"
+    assert ready["next"][0]["command"] == "harness run --role plan --pbi 1"
     assert orchestrate.plan(cfg, "1", rows_of("done", "done", "done"), None, cmd)["done"] is True
     assert orchestrate.plan(cfg, "1", rows_of("done", "READY", "READY"), None, cmd)["progress_file"] == "missing"
 
@@ -454,7 +458,7 @@ def test_plan_holds_steps_back_while_max_parallel_is_used(env):
 def test_plan_command_runs(env, capsys):
     assert runner.main(["plan", "--pbi", PBI, "--repo", str(env["repo"]), "--offline", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["workflow"] == "sdlc" and out["next"][0]["command"] == f"harness run --role product --pbi {PBI}"
+    assert out["workflow"] == "sdlc" and out["next"][0]["command"] == f"harness run --role requirements --pbi {PBI}"
 
 
 def test_lite_workflow_lists_two_steps_and_runs_pe_after_po(env, merge_role, capsys):
@@ -485,7 +489,7 @@ def set_human_merge(repo: Path, mode: str, extra: str = "") -> None:
 
 
 def run_po(env) -> runner.RunContext:
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
     return only_run(env["audit"])
 
 
@@ -497,25 +501,25 @@ def test_auto_merge_is_off_by_default(env):
 def test_open_questions_reads_the_pr_description(env, tmp_path):
     """G55: the dev agent asks in `## Decisions for you` of the PR description, not in its notes."""
     cfg = hc.load_config(env["repo"])
-    step = rs.Step(cfg=cfg, role="product", pbi=PBI, task=None, pr_number=None, specs_dir=env["repo"],
+    step = rs.Step(cfg=cfg, role="requirements", pbi=PBI, task=None, pr_number=None, specs_dir=env["repo"],
                    code_dir=None, audit_dir=None)
     wd = tmp_path / "wd"
     out = wd / "specs" / PBI
     out.mkdir(parents=True)
-    notes = (FIXTURES / "product.md").read_text().split("### Q1.")[0]   # a product file with no question
-    (out / "product.md").write_text(notes)
+    notes = (FIXTURES / "requirements.md").read_text().split("### Q1.")[0]   # a requirements file with no question
+    (out / "requirements.md").write_text(notes)
     (wd / ".harness").mkdir()
     (wd / ".harness" / "pr-description.md").write_text(
         "---\ntemplate: pr-bluf-intent\n---\n## Decisions for you\n### Q2. Which limit?\n\nDefault used: A\n")
     assert rs.open_questions(step, wd) == [".harness/pr-description.md Q2"]
-    (out / "product.md").write_text(f'---\ndecisions:\n  Q2: "B (reviewer ann, PR #4)"\n---\n{notes}')
+    (out / "requirements.md").write_text(f'---\ndecisions:\n  Q2: "B (reviewer ann, PR #4)"\n---\n{notes}')
     assert rs.open_questions(step, wd) == []     # a reviewer chose it in the output file
 
 
 def test_auto_merge_waits_for_a_person_when_a_question_is_open(env):
     set_human_merge(env["repo"], "no-open-questions")
     ctx = run_po(env)
-    assert "set_auto_merge" not in env["adapter"].names()      # the PO fixture has Q1 with a default
+    assert "set_auto_merge" not in env["adapter"].names()      # the BA fixture has Q1 with a default
     merge = ctx.stages["finish"]["auto_merge"]
     assert merge["state"] == "skipped" and "Q1" in merge["detail"]
 
@@ -542,16 +546,16 @@ def test_auto_merge_failure_does_not_fail_the_run(env, monkeypatch):
 
 def test_open_questions_counts_only_unanswered_ones(env, tmp_path):
     cfg = hc.load_config(env["repo"])
-    step = rs.Step(cfg=cfg, role="product", pbi=PBI, task=None, pr_number=None, specs_dir=env["repo"],
+    step = rs.Step(cfg=cfg, role="requirements", pbi=PBI, task=None, pr_number=None, specs_dir=env["repo"],
                    code_dir=None, audit_dir=None)
-    src = (FIXTURES / "product.md").read_text()
+    src = (FIXTURES / "requirements.md").read_text()
     out = tmp_path / "wd" / "specs" / PBI
     out.mkdir(parents=True)
-    target = f"specs/{PBI}/product.md"
+    target = f"specs/{PBI}/requirements.md"
     for decisions in ("", 'decisions:\n  Q1: "A (default)"\n'):      # none, or only the agent's default
-        (out / "product.md").write_text(f"---\n{decisions}---\n{src}" if decisions else src)
+        (out / "requirements.md").write_text(f"---\n{decisions}---\n{src}" if decisions else src)
         assert rs.open_questions(step, tmp_path / "wd") == [f"{target} Q1"]
-    (out / "product.md").write_text(f'---\ndecisions:\n  Q1: "B (reviewer ann, PR #4)"\n---\n{src}')
+    (out / "requirements.md").write_text(f'---\ndecisions:\n  Q1: "B (reviewer ann, PR #4)"\n---\n{src}')
     assert rs.open_questions(step, tmp_path / "wd") == []
 
 
@@ -565,15 +569,15 @@ def test_ci_jobs_share_the_context(env, tmp_path, monkeypatch, capsys):
     out_file = tmp_path / "gh-output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out_file))
 
-    assert runner.main(["gate", "--role", "product", "--pbi", PBI, "--pr-number", "", "--offline", "--json"]) == 0
+    assert runner.main(["gate", "--role", "requirements", "--pbi", PBI, "--pr-number", "", "--offline", "--json"]) == 0
     report = json.loads(capsys.readouterr().out)          # stdout is only the JSON report
     assert report["ready"] is True
     assert "ready=true" in out_file.read_text()
 
     # The run job: same audit folder, its own checkout paths win.
-    assert runner.main(["prepare", "--role", "product", "--pbi", PBI]) == 0
-    assert runner.main(["agent", "--role", "product", "--pbi", PBI]) == 0
-    assert runner.main(["finish", "--role", "product", "--pbi", PBI]) == 0
+    assert runner.main(["prepare", "--role", "requirements", "--pbi", PBI]) == 0
+    assert runner.main(["agent", "--role", "requirements", "--pbi", PBI]) == 0
+    assert runner.main(["finish", "--role", "requirements", "--pbi", PBI]) == 0
     ctx = runner.RunContext.load(audit)
     assert ctx.run_id == "123-1-po" and ctx.pr_number is None
     assert ctx.work_dir is None and ctx.specs_dir == str(env["repo"].resolve())   # in place, no worktree
@@ -595,21 +599,21 @@ def test_in_place_switches_and_switches_back(env):
     repo = env["repo"]
     use_in_place(repo)
     git(repo, "switch", "-q", "-c", "my-work")
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 0
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 0
     ctx = only_run(env["audit"])
     assert ctx.stages["prepare"]["workspace"] == "in-place" and ctx.work_dir is None
     assert ctx.stages["finish"]["outcome"] == "pr_opened"
     assert git(repo, "branch", "--show-current").strip() == "my-work"
     assert ctx.return_branch is None
     assert not env["work"].exists()
-    assert f"specs/{PBI}/product.md" in git(env["origin"], "ls-tree", "-r", "--name-only", f"spec/{PBI}/product")
+    assert f"specs/{PBI}/requirements.md" in git(env["origin"], "ls-tree", "-r", "--name-only", f"spec/{PBI}/requirements")
 
 
 def test_in_place_switches_back_after_needs_human(env, monkeypatch):
     repo = env["repo"]
     use_in_place(repo)
     monkeypatch.setenv("FAKE_PRDESC", "0")          # output written, no PR description: needs a human
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 1
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 1
     assert git(repo, "branch", "--show-current").strip() == "main"
     assert git(repo, "status", "--porcelain").strip() == ""
     assert "leftovers" in git(repo, "stash", "list")
@@ -619,7 +623,7 @@ def test_in_place_stops_on_local_changes(env):
     repo = env["repo"]
     use_in_place(repo)
     (repo / "README.md").write_text("local edit\n")
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 2
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(repo), "--offline"]) == 2
     assert git(repo, "branch", "--show-current").strip() == "main"
     assert "prepare" not in only_run(env["audit"]).stages
 
@@ -628,7 +632,7 @@ def test_workspace_instruction_is_loaded_and_checked(env):
     from harness import config as hc
     from harness.instructions_loader import select
     cfg = hc.load_config(env["repo"])
-    assert any(p.as_posix().endswith("workspace/worktree.md") for p in select(cfg, "product"))
+    assert any(p.as_posix().endswith("workspace/worktree.md") for p in select(cfg, "requirements"))
     use_in_place(env["repo"])
     cfg = hc.load_config(env["repo"])
     assert any(p.as_posix().endswith("workspace/in-place.md") for p in select(cfg, "implement"))
@@ -638,7 +642,7 @@ def test_workspace_instruction_is_loaded_and_checked(env):
 
 def test_summary_names_the_pr_a_first_run_opened(env, capsys):
     """G44: after `harness run` opened PR #9, the next step said `harness respond --pr <n>`."""
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
     out = capsys.readouterr().out
     assert "harness respond --pr 9" in out and "--pr <n>" not in out
 
@@ -689,5 +693,20 @@ def test_complete_refuses_a_pbi_that_is_not_done(env, capsys):
 
 def test_a_new_run_takes_a_stale_needs_human_label_off(env):
     """G64: PBI 1 kept `needs-human` from a failed run, after its later runs passed."""
-    assert runner.main(["run", "--role", "product", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
     assert ("set_label", "needs-human", False) in env["adapter"].calls
+
+
+def test_a_normal_run_passes_a_request_to_a_later_step(env, monkeypatch):
+    """G69: the agent writes .harness/handoffs.json; the harness records it in handoffs.md, and not in the PR files twice."""
+    from harness import handoffs
+    monkeypatch.setenv("FAKE_NEW_HANDOFFS", '[{"to": "plan", "request": "Design the lock service."}]')
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    text = git(env["origin"], "show", f"spec/{PBI}/requirements:{handoffs.path(PBI)}")
+    assert "| H-01 | requirements | plan | Design the lock service. |" in text and "| open |" in text
+    assert ".harness/handoffs.json" not in git(env["origin"], "ls-tree", "--name-only", "-r", f"spec/{PBI}/requirements")
+
+
+def test_a_bad_handoff_file_needs_a_human(env, monkeypatch):
+    monkeypatch.setenv("FAKE_NEW_HANDOFFS", '[{"to": "nobody", "request": "x"}]')
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 1

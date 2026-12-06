@@ -56,6 +56,7 @@ def check(run: common.Run, cfg: dict) -> list[str]:
                                       review.outputs_changed(root, rv.get("head_sha", "")), role=run.role)
     if not run.is_code_role():  # G41: answer every open handoff to this role
         lines += handoffs.check_answers(cfg, handoffs.open_for(root, run.pbi, run.role), handoffs.read_answers(root))
+        lines += handoffs.check_new(cfg, run.role, handoffs.read_new(root))
     if not pr.is_file():
         if not rv:
             lines.append(f"{ops.PR_DESCRIPTION}: missing. Write the PR description (section 4.1 format)")

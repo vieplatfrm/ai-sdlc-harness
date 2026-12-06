@@ -1,6 +1,13 @@
 ---
 template: plan
 section_lines:
+  Design: 40
+  Components and interfaces: 30
+  Data: 20
+  Behaviour: 30
+  Threats: 25
+  Quality answers: 15
+  ADR requests: 15
   Tasks: 40
   Order: 15
   Definition of Done: 12
@@ -8,13 +15,49 @@ section_lines:
   Open questions: 60
 no_na:
   - Summary
+  - Design
   - Tasks
   - Definition of Done
 ---
 # Plan: {{PBI title}}
 
+The detailed design of this PBI and its tasks. It follows `project:architecture.md` (environments, hosting, configuration and secrets). Say only what differs from it.
+
 ## Summary
-{{3 lines or fewer. Number of tasks and the critical path.}}
+{{3 lines or fewer. The approach, the number of tasks and the critical path.}}
+
+## Design
+{{The approach in 5 lines or fewer. Refer to REQ-nn. Say which parts of the project architecture this PBI uses.}}
+
+## Components and interfaces
+{{The components that this PBI adds or changes, and their interfaces (routes, messages, functions), or N/A: <reason>.}}
+
+![Components](diagrams/tl-components.svg)
+
+## Data
+{{Tables, fields and migrations, or N/A: <reason>.}}
+
+## Behaviour
+{{The main flows and error cases, step by step, or N/A: <reason>.}}
+
+## Threats
+STRIDE threats of this PBI. Each one links to an ASVS control, or write N/A: <reason>.
+
+| ID | Threat | STRIDE | Control | ASVS |
+|---|---|---|---|---|
+| TH-01 | {{threat}} | {{Spoofing}} | {{control}} | {{v5.0.0-x.y.z}} |
+
+## Quality answers
+| Characteristic | Target (from requirements) | How the design meets it |
+|---|---|---|
+| {{Performance efficiency}} | {{target}} | {{answer}} |
+
+## ADR requests
+Each decision that needs an ADR goes to the SA as a handoff to `adr` (`handoff` skill: write `.harness/handoffs.json`). List the request here, or write `None`.
+
+| Handoff | Decision needed | Why an ADR |
+|---|---|---|
+| {{H-01}} | {{the choice, in one line}} | {{the effect on other PBIs}} |
 
 ## Tasks
 One task gives one PR. Each task lists the REQ tags it covers.

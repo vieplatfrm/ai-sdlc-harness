@@ -120,9 +120,9 @@ def test_checks_still_running_on_a_merged_file_are_waited_for():
 
 
 def test_plan_marks_a_pending_check_as_transient(cfg):
-    rows = [{"role": "product", "task": None, "artifact": "x", "status": "-", "pr": "#4 merged", "gate": "done", "code": False},
-            {"role": "requirements", "task": None, "artifact": "x", "status": "-", "pr": "-",
-             "gate": "NOT READY: E3 product.md CI=pending on d3ca279c", "code": False}]
+    rows = [{"role": "requirements", "task": None, "artifact": "x", "status": "-", "pr": "#4 merged", "gate": "done", "code": False},
+            {"role": "plan", "task": None, "artifact": "x", "status": "-", "pr": "-",
+             "gate": "NOT READY: E3 requirements.md CI=pending on d3ca279c", "code": False}]
     p = orch.plan(cfg, "2", rows, None, lambda *_: "")
     assert p["blocked"][0]["transient"] is True and p["blocked"][0]["unknown"] is False
 

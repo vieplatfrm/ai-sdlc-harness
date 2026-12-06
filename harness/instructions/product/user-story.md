@@ -6,7 +6,7 @@
 - Use roles from the PBI. Do not invent roles. If a role is unclear, write an Open Question.
 
 ## Template link
-`templates/product.md`, section "User stories".
+`templates/requirements.md`, section "User stories".
 
 ## Hard check
 `template` validator (section present, not N/A).

@@ -155,7 +155,7 @@ def check_views(ctx: Context) -> list[Finding]:
         if not re.search(r"!\[[^\]]*\]\([^)]+\.svg\)", sec.text()):
             out.append(Finding(v, f"'{name}' has no diagram (![..](diagrams/...svg)) and is not N/A",
                                line=line))
-        if name in d["required"] and not md.referenced_ids(sec.text(), "REQ"):
+        if name in d["required"] and ctx.template != "project-architecture" and not md.referenced_ids(sec.text(), "REQ"):
             out.append(Finding(v, f"'{name}' does not reference any REQ-nn", line=line))
     return out
 
@@ -470,4 +470,38 @@ def check_brief_questions(ctx: Context) -> list[Finding]:
         if qid not in cited:
             out.append(Finding(v, f"{q.qid} is not used: cite it, for example ({qid}), in the goal, scope, quality "
                                   "target or PBI that its answer decides"))
+    return out
+
+
+ADR_ACTIONS = ("created", "updated")
+
+
+@validator("adr_log")
+def check_adr_log(ctx: Context) -> list[Finding]:
+    """adr-log: each row names an ADR that this PBI created or updated, and the ADR file is in the one ADR folder
+    (`specs/_project/adr/`). Or the section says why no ADR is needed."""
+    v = "adr_log"
+    out: list[Finding] = []
+    secs = [s for s in md.sections(ctx.body, level=2) if _norm(s.title) == "adrs"]
+    if not secs:
+        return [Finding(v, "no '## ADRs' section")]
+    sec = secs[0]
+    rows = table_rows(sec.text(), r"[^|]+")
+    rows = [r for r in rows if r and re.fullmatch(r"(H-\d+|none|-|n/a)", r[0].strip(), re.I)]
+    if sec.is_na():
+        return [Finding(v, "N/A needs a reason: 'N/A: no ADR is needed, because ...'")] if len(sec.text().strip()) < 12 else []
+    if not rows:
+        return [Finding(v, "the ADRs table has no row, and the section is not 'N/A: <reason>'", line=sec.line + ctx.body_offset)]
+    folder = ctx.path.parent.parent / "_project" / "adr" if ctx.path else None
+    for cells in rows:
+        if len(cells) < 4:
+            out.append(Finding(v, f"{cells[0]}: the row needs 4 cells (Handoff, ADR, Action, Note)"))
+            continue
+        _, adr, action, _note = cells[:4]
+        if not re.fullmatch(r"ADR-\d+", adr):
+            out.append(Finding(v, f"'{adr}' is not an ADR id (ADR-nn)"))
+        if action not in ADR_ACTIONS:
+            out.append(Finding(v, f"{adr}: action '{action}' is not one of {', '.join(ADR_ACTIONS)}"))
+        elif folder is not None and folder.is_dir() and not list(folder.glob(f"{adr}*.md")):
+            out.append(Finding(v, f"{adr}: no file {adr}*.md in specs/_project/adr/"))
     return out

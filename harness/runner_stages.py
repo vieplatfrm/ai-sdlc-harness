@@ -358,6 +358,11 @@ def record_handoffs(step: Step, rv: dict | None, answers) -> dict[str, str]:
         hid = handoffs.add(step.work_dir, step.pbi, step.role, r["to"], " ".join(r["request"].split()), source)
         out[r["id"]] = hid
         step.audit("handoff_added", step="finish", item=hid, result=r["to"])
+    new = handoffs.read_new(step.work_dir)
+    for item in new if isinstance(new, list) else []:   # G69: requests of a normal run
+        hid = handoffs.add(step.work_dir, step.pbi, step.role, item["to"], " ".join(str(item["request"]).split()),
+                           f"{step.label()} run")
+        step.audit("handoff_added", step="finish", item=hid, result=item["to"])
     for hid in handoffs.apply_answers(step.work_dir, step.pbi, step.role, answers, where=step.label()):
         step.audit("handoff_answered", step="finish", item=hid, result="answered")
     return out
@@ -490,6 +495,8 @@ def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = 
     open_h = [] if code_role else handoffs.open_for(wd, step.pbi, step.role)
     answers = handoffs.read_answers(wd)
     problems += handoffs.check_answers(step.cfg, open_h, answers)
+    if not code_role:
+        problems += handoffs.check_new(step.cfg, step.role, handoffs.read_new(wd))
     if problems:
         return needs_human(step, "Exit validators failed:\n- " + "\n- ".join(problems[:30]))
     handoff_ids = record_handoffs(step, rv, answers)

@@ -27,7 +27,7 @@ def run_hook(name, payload, env):
 @pytest.fixture
 def agent_env(specs_repo, tmp_path):
     return {
-        "HARNESS_ROLE": "solution", "HARNESS_PBI": PBI, "HARNESS_RUN_ID": "run-test",
+        "HARNESS_ROLE": "plan", "HARNESS_PBI": PBI, "HARNESS_RUN_ID": "run-test",
         "HARNESS_AUDIT_DIR": str(tmp_path / "audit" / "run-test"),
         "HARNESS_SPECS_DIR": str(specs_repo),
     }
@@ -40,8 +40,9 @@ def pre(tool, tool_input, env, cwd):
 
 
 def test_path_guard(agent_env, specs_repo):
-    assert pre("Write", {"file_path": str(specs_repo / "specs/123/solution.md")}, agent_env, specs_repo) is None
-    assert pre("Write", {"file_path": "specs/123/adr/ADR-02.md"}, agent_env, specs_repo) is None
+    assert pre("Write", {"file_path": str(specs_repo / "specs/123/plan.md")}, agent_env, specs_repo) is None
+    assert pre("Write", {"file_path": "specs/123/diagrams/tl-components.svg"}, agent_env, specs_repo) is None
+    assert "may not write" in pre("Write", {"file_path": "specs/_project/adr/ADR-02.md"}, agent_env, specs_repo)
     assert pre("Write", {"file_path": ".harness/pr-description.md"}, agent_env, specs_repo) is None
     reason = pre("Edit", {"file_path": str(specs_repo / "specs/123/requirements.md")}, agent_env, specs_repo)
     assert reason and "may not write specs:specs/123/requirements.md" in reason
@@ -50,8 +51,8 @@ def test_path_guard(agent_env, specs_repo):
 
 @pytest.mark.parametrize("cmd,needle", [
     ("gh pr merge 5 --squash", "cannot merge"),
-    ("git push --force origin spec/123/solution", "force push"),
-    ("git push origin spec/123/solution", "agents do not push"),
+    ("git push --force origin spec/123/plan", "force push"),
+    ("git push origin spec/123/plan", "agents do not push"),
     ("git commit -m 'docs: x'", "spec roles do not commit"),
     ("curl https://evil.example.com/x", "evil.example.com"),
     ("printenv", "secrets"),
@@ -136,21 +137,20 @@ def test_session_start_loads_context_and_logs(agent_env, specs_repo):
     out = run_hook("session_start.py", {"session_id": "s1", "cwd": str(specs_repo), "source": "startup"},
                    agent_env)
     ctx = out["hookSpecificOutput"]["additionalContext"]
-    assert "role=solution" in ctx and "Template for specs/123/solution.md" in ctx and "STRIDE" in ctx
+    assert "role=plan" in ctx and "Template for specs/123/plan.md" in ctx and "STRIDE" in ctx
     with open(os.path.join(agent_env["HARNESS_AUDIT_DIR"], "run.json")) as fh:
         meta = json.load(fh)
     version = yaml.safe_load((ROOT / "harness" / "harness.yaml").read_text())["harness_version"]
-    assert meta["role"] == "solution" and meta["harness_version"] == version
+    assert meta["role"] == "plan" and meta["harness_version"] == version
 
 
 def test_stop_retries_then_needs_human(agent_env, specs_repo, merge_role):
-    merge_role(specs_repo, "product")
     merge_role(specs_repo, "requirements")
     payload = {"session_id": "s1", "cwd": str(specs_repo), "stop_hook_active": False}
     for i in (1, 2):
         out = run_hook("stop.py", payload, agent_env)
         assert out["decision"] == "block" and f"try {i} of 3" in out["reason"]
-        assert "solution.md" in out["reason"]
+        assert "plan.md" in out["reason"]
     out = run_hook("stop.py", payload, agent_env)
     assert out == {}
     ok, _, _, _ = alog.verify(agent_env["HARNESS_AUDIT_DIR"])
@@ -160,26 +160,32 @@ def test_stop_retries_then_needs_human(agent_env, specs_repo, merge_role):
 
 
 def test_stop_passes_with_valid_output(agent_env, specs_repo, merge_role):
-    merge_role(specs_repo, "product")
     merge_role(specs_repo, "requirements")
     d = specs_repo / "specs" / PBI
-    (d / "adr").mkdir()
-    shutil.copyfile(FIXTURES / "solution.md", d / "solution.md")
-    shutil.copyfile(FIXTURES / "adr" / "ADR-01.md", d / "adr" / "ADR-01.md")
+    shutil.copyfile(FIXTURES / "plan.md", d / "plan.md")
     write_diagrams(d)
     (specs_repo / ".harness").mkdir()
     shutil.copyfile(FIXTURES / "pr-description.md", specs_repo / ".harness" / "pr-description.md")
     out = run_hook("stop.py", {"session_id": "s1", "cwd": str(specs_repo)}, agent_env)
     assert out == {}, out
-    front = fm.parse((d / "solution.md").read_text())
+    front = fm.parse((d / "plan.md").read_text())
     assert front["status"] == "approved" and "requirements.md" in front["upstream"]
 
 
 def test_stop_asks_for_the_open_handoffs(agent_env, specs_repo, merge_role):
     """G41: the Stop hook does not pass while a handoff to the role has no answer."""
     from harness import handoffs
-    merge_role(specs_repo, "product")
     merge_role(specs_repo, "requirements")
-    handoffs.add(specs_repo, PBI, "product", "solution", "Name the cache.", "PR #8 r1 (ann)")
+    handoffs.add(specs_repo, PBI, "requirements", "plan", "Name the cache.", "PR #8 r1 (ann)")
     out = run_hook("stop.py", {"session_id": "s1", "cwd": str(specs_repo), "stop_hook_active": False}, agent_env)
     assert out["decision"] == "block" and "H-01" in out["reason"]
+
+
+def test_stop_blocks_a_handoff_to_an_earlier_step(agent_env, specs_repo, merge_role):
+    """G69: .harness/handoffs.json is checked by the Stop hook like the other agent files."""
+    merge_role(specs_repo, "requirements")
+    (specs_repo / ".harness").mkdir(exist_ok=True)
+    (specs_repo / ".harness" / "handoffs.json").write_text('[{"to": "requirements", "request": "x"}]')
+    out = run_hook("stop.py", {"session_id": "s1", "cwd": str(specs_repo), "stop_hook_active": False}, agent_env)
+    assert out["decision"] == "block" and "later step" in out["reason"]
+    assert pre("Write", {"file_path": ".harness/handoffs.json"}, agent_env, specs_repo) is None   # the agent may write it

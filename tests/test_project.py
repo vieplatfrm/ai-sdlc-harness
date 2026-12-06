@@ -12,7 +12,7 @@ from harness import runner_stages as rs
 from harness import validators as v
 from harness.adapters.github import GitHubAdapter
 from harness.gates import ops
-from tests.conftest import PBI
+from tests.conftest import PBI, git
 from tests.test_validators import ctx_for, errors
 
 BRIEF = """---
@@ -43,7 +43,7 @@ def test_project_files_have_their_own_folder(cfg):
     assert hc.spec_path("123", "project:architecture.md") == "specs/_project/architecture.md"
     assert hc.spec_path("123", "plan.md") == "specs/123/plan.md"
     assert hc.producer_of(cfg, "project:architecture.md") == "architecture"
-    assert "solution" in hc.consumers_of(cfg, "project:architecture.md")
+    assert "plan" in hc.consumers_of(cfg, "project:architecture.md")
 
 
 def test_config_check_covers_the_project_workflow(cfg):
@@ -59,10 +59,11 @@ def test_config_check_covers_the_project_workflow(cfg):
     assert any("has `scope: project`" in e for e in hc.check_config(active))
 
 
-def test_solution_waits_for_the_project_architecture(specs_repo, merge_role, cfg):
-    for r in ("product", "requirements"):
-        merge_role(specs_repo, r)
-    report = ops.entry_gate(cfg, "solution", PBI, specs_repo, "main", offline=True)
+def test_plan_waits_for_the_project_architecture(specs_repo, merge_role, cfg):
+    merge_role(specs_repo, "requirements")
+    git(specs_repo, "rm", "-q", "specs/_project/architecture.md")      # not merged yet
+    git(specs_repo, "commit", "-q", "-m", "chore: no architecture")
+    report = ops.entry_gate(cfg, "plan", PBI, specs_repo, "main", offline=True)
     failed = [c for c in report["checks"] if c["status"] == "FAIL"]
     assert any("project:architecture.md" in c["detail"] for c in failed)
 

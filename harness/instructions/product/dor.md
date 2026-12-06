@@ -6,7 +6,7 @@
 - Every gap is an Open Question with a default. The next role can start with the defaults.
 
 ## Template link
-`templates/product.md`, section "Definition of Ready".
+`templates/requirements.md`, section "Definition of Ready".
 
 ## Hard check
 `template` validator. Entry gate E4: every question has a decision before the BA starts.
