@@ -132,6 +132,16 @@ class GitHubAdapter(PbiAdapter):
             if exc.status != 404:
                 raise
 
+    def add_to_project(self, item_id, state: str | None = None) -> None:
+        """Put the issue on the Project board (once: an issue that is there stays). `state` sets its status."""
+        item_id = self._no(item_id)
+        project_id, fields = self._load_project()
+        item = self._item_for(item_id, project_id)
+        proj = self.g.get("project") or {}
+        status_map = proj.get("status_map") or {}
+        if state and state in status_map:
+            self._set_select(project_id, item, fields, proj.get("status_field", "Status"), status_map[state])
+
     def set_status(self, item_id, state: str, step: str | None = None) -> None:
         item_id = self._no(item_id)
         proj = self.g.get("project") or {}
