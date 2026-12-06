@@ -141,6 +141,24 @@ def complete_pbi(cfg: dict, pbi: str, a=None) -> dict:
     return {"outcome": "completed", "labels_removed": names}
 
 
+_ON_BOARD: set[str] = set()   # issues put on the Project board by this process (the loop calls the brief hook each pass)
+
+
+def put_on_board(cfg: dict, a, number) -> None:
+    """G73: an issue made from the brief is on the Project board, so its status can be seen and set. With a `backlog`
+    state in `project.status_map`, it also gets that status. Not an error when the adapter has no board."""
+    key = str(number)
+    add = getattr(a, "add_to_project", None)
+    if add is None or key in _ON_BOARD:
+        return
+    backlog = (((cfg.get("pbi") or {}).get("github") or {}).get("project") or {}).get("status_map", {}).get("backlog")
+    try:
+        add(number, "backlog" if backlog else None)
+        _ON_BOARD.add(key)
+    except (KeyError, RuntimeError) as exc:
+        print(f"warning: cannot add issue #{number} to the Project board: {exc}", file=sys.stderr)
+
+
 def pbi_issues_of_brief(cfg: dict, brief_text: str, a=None) -> list[dict]:
     """The merged project brief lists the PBIs of the project (table `P-nn`). Open one issue for each, without
     the trigger label: a person starts a PBI by adding it. A marker in the body makes a rerun safe."""
@@ -160,6 +178,7 @@ def pbi_issues_of_brief(cfg: dict, brief_text: str, a=None) -> list[dict]:
         marker = f"<!-- harness:brief-item:{pid} -->"
         found = a.find_by_marker(marker)
         if found:
+            put_on_board(cfg, a, found["number"])
             out.append({"id": pid, "outcome": "exists", **found})
             continue
         text = [summary, "", f"Part of the project brief (`specs/{hc.PROJECT}/brief.md`, item {pid})."]
@@ -169,6 +188,7 @@ def pbi_issues_of_brief(cfg: dict, brief_text: str, a=None) -> list[dict]:
             text.append(f"Depends on: {depends}. Start this PBI after those are done.")
         text += ["", marker]
         made = a.create_item(title, "\n".join(text))
+        put_on_board(cfg, a, made["number"])
         out.append({"id": pid, "outcome": "created", **made})
     return out
 

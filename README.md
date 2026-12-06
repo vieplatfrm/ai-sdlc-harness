@@ -180,7 +180,7 @@ marker that the harness finds again, so no configuration is needed) and runs the
 `--file FILE` (or `-` for stdin) for a longer mission, `--no-run` to only open the issue, `--dry-run` to print it. Run it
 again to continue the same project (no second issue). `harness orchestrate --project` runs the loop without opening an issue;
 `project.issue` in `harness-overrides.yaml` still wins when it is set. When the brief is merged, the loop opens one issue for each
-PBI row, without the `ready` label (a hidden marker makes a rerun safe); a person starts each PBI with `ready`. In the
+PBI row, without the `ready` label (a hidden marker makes a rerun safe); a person starts each PBI with `ready`. Each issue is also put on the Project board (once; with the status `backlog` when `project.status_map` has that state), so its status shows there. In the
 `sdlc` workflow, `plan` and `deploy` list `project:architecture.md` as an input, so no PBI reaches `plan` before the
 architecture is merged, and the TL records only what differs from it. A project issue is completed like a PBI.
 

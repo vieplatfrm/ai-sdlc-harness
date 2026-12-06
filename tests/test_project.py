@@ -398,3 +398,28 @@ def test_project_init_needs_a_mission_and_reads_a_file(init_env, tmp_path):
 def test_the_cli_parses_project_init():
     args = runner.build_parser().parse_args(["project", "init", MISSION, "--no-run"])
     assert args.fn is runner.cmd_project_init and args.mission == MISSION and args.no_run is True
+
+
+def test_issues_of_the_brief_are_put_on_the_project_board_once(cfg):
+    """G73: issues #55 to #57 were in no Project, so their status could not be seen or set."""
+    class BoardAdapter(IssueAdapter):
+        def __init__(self):
+            super().__init__()
+            self.board = []
+
+        def add_to_project(self, number, state=None):
+            self.board.append((number, state))
+
+    rs._ON_BOARD.clear()
+    a = BoardAdapter()
+    rs.pbi_issues_of_brief(cfg, BRIEF, a)
+    assert [n for n, _ in a.board] == [100, 101, 102] and {s for _, s in a.board} == {None}   # no backlog state
+    rs.pbi_issues_of_brief(cfg, BRIEF, a)                                                     # the loop asks again
+    assert len(a.board) == 3
+    rs._ON_BOARD.clear()
+    with_backlog = copy.deepcopy(cfg)
+    with_backlog["pbi"]["github"]["project"]["status_map"]["backlog"] = "Backlog"
+    b = BoardAdapter()
+    rs.pbi_issues_of_brief(with_backlog, BRIEF, b)
+    assert {s for _, s in b.board} == {"backlog"}
+    rs._ON_BOARD.clear()
