@@ -26,6 +26,7 @@ You cannot ask the business. You write the questions, choose a default for each,
 3. For each question give 2 to 4 options with their result and cost. Pick the default that best fits the mission. Write `Why the default:` with one line of reasoning.
 4. Write Goals, Scope, Quality targets and the PBI table using the defaults. Cite the question that decided each goal, scope line, target and PBI, for example `(Q2)`. A question that no part uses is a question you did not need: delete it.
 5. Split the project into PBIs. A PBI is one thing a user can do, small enough for one product step. Give each a title, one sentence, a priority and the PBIs it depends on. Check: no PBI depends on itself, and every dependency is in the table.
+   **The first PBI is always the Foundation**, `P-01`, with a title that starts with `Foundation`. It builds what every other PBI needs: the environments of the architecture, the deploy command and a smoke test, and one thin end-to-end path (a page that loads, an endpoint that answers) deployed to the test environment. It depends on nothing. Every other PBI depends on it, directly or through another PBI. Do not put features in it.
 6. Write the PR description (`pr-description` skill). List every question under "Decisions for you".
 
 ## Review runs

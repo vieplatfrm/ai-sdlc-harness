@@ -25,8 +25,9 @@ status: draft
 ## PBIs
 | ID | Title | Summary | Priority | Depends on |
 |---|---|---|---|---|
-| P-01 | Product catalog | Shoppers browse products. | high | none |
-| P-02 | Shopping cart | Shoppers keep products in a cart. | high | P-01 |
+| P-01 | Foundation: deployment and skeleton | The app deploys to test and a page loads. | high | none |
+| P-02 | Product catalog | Shoppers browse products. | high | P-01 |
+| P-03 | Shopping cart | Shoppers keep products in a cart. | high | P-02 |
 """
 
 
@@ -89,8 +90,26 @@ def table(rows: str) -> str:
 
 
 def test_pbi_table_accepts_a_good_table(cfg):
-    ok = table("| P-01 | Catalog | Browse. | high | none |\n| P-02 | Cart | Keep. | medium | P-01 |\n")
+    ok = table("| P-01 | Foundation | Deploy. | high | none |\n| P-02 | Catalog | Browse. | high | P-01 |\n"
+               "| P-03 | Cart | Keep. | medium | P-02 |\n")
     assert errors(v.run(["pbi_table"], ctx_for(cfg, ok, "project-brief"))) == []
+
+
+@pytest.mark.parametrize("rows, message", [
+    ("| P-01 | Catalog | a | high | none |\n", "exactly one PBI whose title starts with 'Foundation'"),
+    ("| P-01 | Foundation | a | high | none |\n| P-02 | Foundation 2 | a | high | P-01 |\n", "exactly one"),
+    ("| P-01 | Foundation | a | high | P-02 |\n| P-02 | Catalog | a | high | none |\n", "depends on nothing"),
+    ("| P-01 | Foundation | a | high | none |\n| P-02 | Catalog | a | high | none |\n",
+     "P-02: must depend on P-01 (Foundation)"),
+])
+def test_the_foundation_pbi_comes_first_and_all_others_depend_on_it(cfg, rows, message):
+    assert any(message in f for f in errors(v.run(["pbi_table"], ctx_for(cfg, table(rows), "project-brief"))))
+
+
+def test_the_foundation_rule_can_be_turned_off(cfg):
+    off = copy.deepcopy(cfg)
+    off["project"]["foundation_pbi"] = False
+    assert errors(v.run(["pbi_table"], ctx_for(off, table("| P-01 | Catalog | a | high | none |\n"), "project-brief"))) == []
 
 
 @pytest.mark.parametrize("rows, message", [
@@ -124,12 +143,12 @@ class IssueAdapter:
 def test_the_brief_opens_one_issue_for_each_pbi_and_a_rerun_opens_none(cfg):
     a = IssueAdapter()
     first = rs.pbi_issues_of_brief(cfg, BRIEF, a)
-    assert [(r["id"], r["outcome"]) for r in first] == [("P-01", "created"), ("P-02", "created")]
-    cart = a.items["<!-- harness:brief-item:P-02 -->"]
-    assert cart["title"] == "Shopping cart" and "Depends on: P-01." in cart["body"]
+    assert [(r["id"], r["outcome"]) for r in first] == [("P-01", "created"), ("P-02", "created"), ("P-03", "created")]
+    cart = a.items["<!-- harness:brief-item:P-03 -->"]
+    assert cart["title"] == "Shopping cart" and "Depends on: P-02." in cart["body"]
     assert cart["labels"] == [] and "ready" not in cart["body"].lower().split("priority")[0]   # no trigger label
     again = rs.pbi_issues_of_brief(cfg, BRIEF, a)
-    assert [r["outcome"] for r in again] == ["exists", "exists"] and len(a.items) == 2
+    assert [r["outcome"] for r in again] == ["exists"] * 3 and len(a.items) == 3
 
 
 # ---------------------------------------------------------------- GitHub adapter
