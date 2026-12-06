@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.15.0
+harness_version: 1.16.0
 template_version: 1.1.0
 
 pbi:
@@ -84,36 +84,21 @@ workflow: sdlc                       # the workflow a PBI follows (a key of `wor
 # Nothing is shared between workflows: each one says all it needs. The harness picks the agent from `roles`.
 workflows:
   sdlc:
-    description: Product to quality report. A person merges each PR (see review.human_merge).
+    description: Requirements, plan (with the detailed design), ADRs, test spec, tasks, quality report, deployment, demo. A person merges each PR (see review.human_merge).
     max_parallel: 1                  # steps that may be in review at the same time (dev tasks run one by one)
     done_when:                       # the PBI is done only when every step is merged AND these hold
       - file: demo.md
         field: open_findings         # front matter field of the merged file
         equals: 0                    # open findings need rework: bugs and missing requirements
     steps:
-      - id: product
-        role: po
-        inputs:
-          - pbi
-        outputs:
-          - path: specs/{pbi}/product.md
-            template: product
-            validators:
-              - frontmatter
-              - template
-              - ste
-              - budget
-              - questions
-
       - id: requirements
         role: ba
-        needs:
-          - product
         inputs:
-          - product.md
+          - pbi                      # the PBI issue, opened from the project brief
+          - project:brief.md
         outputs:
           - path: specs/{pbi}/requirements.md
-            template: requirements
+            template: requirements   # problem, value, scope, user stories, requirements, Gherkin, quality requirements
             validators:
               - frontmatter
               - template
@@ -128,8 +113,8 @@ workflows:
             kind: diagram
             optional: true
 
-      - id: solution
-        role: sa
+      - id: plan
+        role: tl
         reads_code: true
         needs:
           - requirements
@@ -142,35 +127,8 @@ workflows:
             must_appear_in: requirements.md
             tagged: true                 # every REQ has an @REQ-nn scenario
         outputs:
-          - path: specs/{pbi}/solution.md
-            template: solution-4plus1
-            validators:
-              - frontmatter
-              - template
-              - ste
-              - budget
-              - questions
-              - views
-              - asvs
-              - diagrams
-          - path: specs/{pbi}/adr/*.md
-            template: adr-madr
-            optional: true
-            validators:
-              - template
-          - path: specs/{pbi}/diagrams/sa-*
-            kind: diagram
-            optional: true
-
-      - id: plan
-        role: tl
-        needs:
-          - solution
-        inputs:
-          - solution.md
-        outputs:
           - path: specs/{pbi}/plan.md
-            template: plan
+            template: plan               # the detailed design, then the tasks T-nn
             validators:
               - frontmatter
               - template
@@ -178,15 +136,42 @@ workflows:
               - budget
               - questions
               - trace
+              - asvs
+              - diagrams
+          - path: specs/{pbi}/diagrams/tl-*
+            kind: diagram
+            optional: true
+
+      - id: adr
+        role: sa
+        needs:
+          - plan
+        inputs:
+          - plan.md                      # and the handoffs to `adr` in handoffs.md
+        outputs:
+          - path: specs/{pbi}/adr-log.md # which ADRs this PBI created or updated, or why none
+            template: adr-log
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - adr_log
+          - path: specs/_project/adr/*.md   # the only place for ADRs; the SA is the only role that writes them
+            template: adr-madr
+            optional: true
+            validators:
+              - template
 
       - id: test-spec
         role: qe1
         needs:
           - plan
+          - adr
         inputs:
           - requirements.md
-          - solution.md
           - plan.md
+          - adr-log.md
         entry_trace:
           - id: REQ
             defined_in: requirements.md
@@ -323,14 +308,20 @@ workflows:
           - brief.md
         outputs:
           - path: specs/_project/architecture.md
-            template: project-architecture
+            template: project-architecture   # 4+1 views; the physical view holds the deployment model
             validators:
               - frontmatter
               - template
               - ste
               - budget
               - questions
-          - path: specs/_project/adr/*.md
+              - views
+              - asvs
+              - diagrams
+          - path: specs/_project/diagrams/sa-*
+            kind: diagram
+            optional: true
+          - path: specs/_project/adr/*.md    # the only place for ADRs; the SA is the only role that writes them
             template: adr-madr
             optional: true
             validators:
@@ -491,9 +482,10 @@ budgets:                             # P5. Over budget: see D24
     max_file_paths: 5
   artifact_lines:
     product: 80
-    requirements: 200
-    solution-4plus1: 250
-    plan: 120
+    requirements: 260
+    project-architecture: 250
+    adr-log: 60
+    plan: 240
     test-spec: 200
     quality-report: 120
 

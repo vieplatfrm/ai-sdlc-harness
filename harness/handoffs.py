@@ -17,6 +17,8 @@ from harness import config as hc
 
 FILE = "specs/{pbi}/handoffs.md"
 ANSWERS_FILE = ".harness/handoff-answers.json"
+NEW_FILE = ".harness/handoffs.json"      # requests that this run passes to a later step (G69)
+MAX_REQUEST_CHARS = 200
 ANSWER_ACTIONS = ("done", "declined")
 COLUMNS = ("ID", "From", "To", "Request", "Source", "Status", "Answer")
 _ROW_RE = re.compile(r"^\|\s*H-\d+\s*\|")
@@ -78,6 +80,9 @@ def later_roles(cfg: dict, role: str) -> list[str]:
 
 def add(work_dir: Path, pbi, frm: str, to: str, request: str, source: str) -> str:
     rows = read(work_dir, pbi)
+    for r in rows:   # a new run of the same step must not repeat a request that is still open
+        if (r["from"], r["to"], r["request"], r["status"]) == (frm, to, _cell(request), "open"):
+            return r["id"]
     nums = [int(r["id"][2:]) for r in rows if r["id"][2:].isdigit()]
     hid = f"H-{(max(nums) if nums else 0) + 1:02d}"
     rows.append({"id": hid, "from": frm, "to": to, "request": request, "source": source,
@@ -150,4 +155,39 @@ def check_answers(cfg: dict, open_rows: list[dict], answers) -> list[str]:
         out += [f"answer {hid}: {f.message}" for f in check_ste(v.Context(cfg=cfg, text=body))
                 if f.severity == v.ERROR]
     out += [f"handoff {hid}: no answer" for hid in sorted(ids - seen)]
+    return out
+
+
+# ---------------------------------------------------------------- new handoffs in a normal run (G69)
+
+def read_new(work_dir: Path):
+    p = Path(work_dir) / NEW_FILE
+    if not p.is_file():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return f"not valid JSON: {exc}"
+
+
+def check_new(cfg: dict, role: str, new) -> list[str]:
+    """`.harness/handoffs.json` is optional: a list of {to, request}. `to` is a later step of the workflow whose
+    outputs are all in the specs repo. The request is one line."""
+    if new is None:
+        return []
+    if isinstance(new, str):
+        return [f"{NEW_FILE}: {new}"]
+    if not isinstance(new, list):
+        return [f"{NEW_FILE} must be a JSON list of {{to, request}}"]
+    later = later_roles(cfg, role)
+    out = []
+    for i, item in enumerate(new, start=1):
+        if not isinstance(item, dict):
+            out.append(f"handoff {i}: must be an object {{to, request}}")
+            continue
+        if item.get("to") not in later:
+            out.append(f"handoff {i}: 'to' must be a later step with spec outputs: {', '.join(later) or 'none'}")
+        request = str(item.get("request") or "").strip()
+        if not request or "\n" in request or len(request) > MAX_REQUEST_CHARS:
+            out.append(f"handoff {i}: 'request' is one line of {MAX_REQUEST_CHARS} characters or fewer")
     return out

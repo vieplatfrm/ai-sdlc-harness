@@ -35,7 +35,7 @@ outputs from the earlier run are in place.
   {"id": "c5678", "action": "answered", "body": "Guest checkout is out of scope. See the Out of scope section, item 2."},
   {"id": "r9012", "action": "handoff", "to": "requirements", "request": "Draw a user-flow diagram for US-01 to US-03.",
    "body": "The BA owns the user-flow diagram. I passed this request to the BA."},
-  {"id": "t3456", "action": "changed", "to": "solution", "request": "Choose the cache for the product list and say why.",
+  {"id": "t3456", "action": "changed", "to": "adr", "request": "Choose the cache for the item list and say why.",
    "body": "I added REQ-17: changed data shows in 5 minutes or less. The SA chooses the cache. I passed this to the SA."}
 ]
 ```

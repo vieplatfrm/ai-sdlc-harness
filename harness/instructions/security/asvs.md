@@ -6,7 +6,7 @@
 - Use only the configured ASVS version. Do not mix versions.
 
 ## Template link
-`templates/solution-4plus1.md`, section "Threats". QE-2 reports the result in quality-report.md.
+`templates/plan.md` and `templates/project-architecture.md`, section "Threats". QE-2 reports the result in quality-report.md.
 
 ## Hard check
 `asvs` validator: ID format and version match `instructions.security.controls`.

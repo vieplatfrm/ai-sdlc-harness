@@ -5,7 +5,7 @@
 - If a story fails a letter, split it or write an Open Question.
 
 ## Template link
-`templates/product.md`, sections "User stories" and "Definition of Ready".
+`templates/requirements.md`, sections "User stories" and "Definition of Ready".
 
 ## Hard check
 Checklist item in the Definition of Ready. Reviewed at the PR gate.

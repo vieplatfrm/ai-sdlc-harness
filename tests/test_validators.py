@@ -3,6 +3,7 @@ import shutil
 
 import pytest
 
+from harness import config as hc
 from harness import validators as v
 from harness.gates import ops
 from tests.conftest import FIXTURES, PBI, git, write_diagrams
@@ -12,10 +13,10 @@ def errors(findings):
     return [str(f) for f in findings if f.severity == v.ERROR]
 
 
-@pytest.mark.parametrize("role", ["product", "requirements", "solution", "plan", "test-spec"])
+@pytest.mark.parametrize("role", ["requirements", "plan", "adr", "test-spec"])
 def test_dummy_spec_passes_every_validator(specs_repo, merge_role, cfg, role):
     """Phase 1 exit check: one dummy spec passes every validator."""
-    order = ["product", "requirements", "solution", "plan", "test-spec"]
+    order = ["requirements", "plan", "adr", "test-spec"]
     for r in order[: order.index(role) + 1]:
         merge_role(specs_repo, r)
     reports = ops.exit_gate(cfg, role, PBI, specs_repo, today=dt.date(2030, 1, 1))
@@ -27,7 +28,7 @@ def test_dummy_spec_passes_every_validator(specs_repo, merge_role, cfg, role):
 
 
 def test_quality_report_passes(specs_repo, merge_role, cfg):
-    for r in ["product", "requirements", "solution", "plan", "test-spec", "quality"]:
+    for r in ["requirements", "plan", "adr", "test-spec", "quality"]:
         merge_role(specs_repo, r)
     reports = ops.exit_gate(cfg, "quality", PBI, specs_repo, today=dt.date(2030, 1, 1))
     assert all(r.ok for r in reports), [errors(r.findings) for r in reports]
@@ -43,40 +44,40 @@ def ctx_for(cfg, text, template, tmp_path=None, name="artifact.md"):
 
 
 def test_missing_output_fails(specs_repo, cfg):
-    reports = ops.exit_gate(cfg, "product", PBI, specs_repo)
+    reports = ops.exit_gate(cfg, "requirements", PBI, specs_repo)
     assert reports and not reports[0].ok
     assert "required output is missing" in str(reports[0].findings[0])
 
 
 def test_question_needs_two_options_and_default(cfg):
-    text = (FIXTURES / "product.md").read_text()
+    text = (FIXTURES / "requirements.md").read_text()
     text = text.replace("| B. Lock until support resets it | Safest | Many support calls |\n", "")
     text = text.replace("Default used: A\n", "")
-    found = errors(v.run(["questions"], ctx_for(cfg, text, "product")))
+    found = errors(v.run(["questions"], ctx_for(cfg, text, "requirements")))
     assert any("1 option(s)" in f for f in found)
     assert any("no 'Default used" in f for f in found)
 
 
 def test_missing_template_section_and_placeholder(cfg):
-    text = (FIXTURES / "product.md").read_text().replace("## Value\n", "## Worth\n")
+    text = (FIXTURES / "requirements.md").read_text().replace("## Value\n", "## Worth\n")
     text = text.replace("Fewer account takeovers.", "{{value}}")
-    found = errors(v.run(["template"], ctx_for(cfg, text, "product")))
+    found = errors(v.run(["template"], ctx_for(cfg, text, "requirements")))
     assert any("missing section '## Value'" in f for f in found)
     assert any("placeholder" in f for f in found)
 
 
 def test_na_not_allowed_for_required_section(cfg):
-    text = (FIXTURES / "product.md").read_text()
+    text = (FIXTURES / "requirements.md").read_text()
     start = text.index("## Problem\n") + len("## Problem\n")
     end = text.index("## Value")
     text = text[:start] + "N/A: no problem.\n\n" + text[end:]
-    assert any("cannot be N/A" in f for f in errors(v.run(["template"], ctx_for(cfg, text, "product"))))
+    assert any("cannot be N/A" in f for f in errors(v.run(["template"], ctx_for(cfg, text, "requirements"))))
 
 
 def test_ste_long_sentence_and_banned_word(cfg):
     long = " ".join(["word"] * 30) + "."
     text = f"## Summary\nWe utilize the cache.\n\n## Problem\n{long}\n"
-    found = errors(v.run(["ste"], ctx_for(cfg, text, "product")))
+    found = errors(v.run(["ste"], ctx_for(cfg, text, "requirements")))
     assert any("'utilize'" in f for f in found)
     assert any("30 words" in f for f in found)
 
@@ -84,25 +85,25 @@ def test_ste_long_sentence_and_banned_word(cfg):
 def test_ste_procedure_limit_is_stricter(cfg):
     item = " ".join(["word"] * 22) + "."
     text = f"## Summary\n1. {item}\n\n- {item}\n"
-    found = errors(v.run(["ste"], ctx_for(cfg, text, "product")))
+    found = errors(v.run(["ste"], ctx_for(cfg, text, "requirements")))
     assert len(found) == 1 and "(procedure)" in found[0]
 
 
 def test_ste_ignores_code_and_tables(cfg):
     text = "## Summary\nShort.\n\n```\n" + " ".join(["x"] * 50) + "\n```\n| " + " ".join(["y"] * 50) + " |\n"
-    assert errors(v.run(["ste"], ctx_for(cfg, text, "product"))) == []
+    assert errors(v.run(["ste"], ctx_for(cfg, text, "requirements"))) == []
 
 
 def test_budget_warns_first_then_fails(cfg):
     text = "## Summary\n1\n2\n3\n4\n"
-    early = v.Context(cfg=cfg, text=text, template="product", today=dt.date(2026, 12, 1))
-    late = v.Context(cfg=cfg, text=text, template="product", today=dt.date(2026, 12, 12))
+    early = v.Context(cfg=cfg, text=text, template="requirements", today=dt.date(2026, 12, 1))
+    late = v.Context(cfg=cfg, text=text, template="requirements", today=dt.date(2026, 12, 12))
     assert [f.severity for f in v.run(["budget"], early)] == [v.WARN]
     assert [f.severity for f in v.run(["budget"], late)] == [v.ERROR]
 
 
 def test_budget_summary_first(cfg):
-    found = v.run(["budget"], ctx_for(cfg, "## Problem\nx\n## Summary\ny\n", "product"))
+    found = v.run(["budget"], ctx_for(cfg, "## Problem\nx\n## Summary\ny\n", "requirements"))
     assert any("first section must be '## Summary'" in str(f) for f in found)
 
 
@@ -130,24 +131,24 @@ def test_iso25010_needs_measurable_target(cfg):
 
 
 def test_asvs_version_must_match(cfg):
-    text = (FIXTURES / "solution.md").read_text().replace("v5.0.0-6.3.1", "v4.0.3-2.2.1")
-    found = errors(v.run(["asvs"], ctx_for(cfg, text, "solution-4plus1")))
+    text = (FIXTURES.parent / "_project" / "architecture.md").read_text().replace("v5.0.0-6.3.1", "v4.0.3-2.2.1")
+    found = errors(v.run(["asvs"], ctx_for(cfg, text, "project-architecture")))
     assert any("version 4.0.3" in f for f in found)
 
 
 def test_views_need_diagram_or_na(cfg):
-    text = (FIXTURES / "solution.md").read_text().replace(
+    text = (FIXTURES.parent / "_project" / "architecture.md").read_text().replace(
         "![Logical view](diagrams/sa-logical.svg)\n", "")
-    found = errors(v.run(["views"], ctx_for(cfg, text, "solution-4plus1")))
+    found = errors(v.run(["views"], ctx_for(cfg, text, "project-architecture")))
     assert any("'Logical view' has no diagram" in f for f in found)
 
 
 def test_mermaid_fails_and_old_svg_fails(tmp_path, cfg):
-    write_diagrams(tmp_path)
+    write_diagrams(tmp_path, ("sa-logical",))
     (tmp_path / "diagrams" / "sa-logical.excalidraw").write_text('{"changed": true}')
     text = ("## Summary\nx\n\n```mermaid\ngraph TD\n```\n\n"
             "![L](diagrams/sa-logical.svg)\n![M](diagrams/missing.svg)\n")
-    found = errors(v.run(["diagrams"], ctx_for(cfg, text, "solution-4plus1", tmp_path)))
+    found = errors(v.run(["diagrams"], ctx_for(cfg, text, "project-architecture", tmp_path)))
     assert any("Mermaid" in f for f in found)
     assert any("older than sa-logical.excalidraw" in f for f in found)
     assert any("missing.svg" in f for f in found)
@@ -342,3 +343,29 @@ def test_dev_notes_requests_have_a_task_id_and_a_kind(cfg):
     ctx.task = "T-01"
     found = errors(v.run(["deploy_requests"], ctx))
     assert any("kind 'feature'" in f for f in found) and any("must start with the task (T-01.n)" in f for f in found)
+
+
+def test_project_architecture_passes_every_validator(specs_repo, merge_role, cfg):
+    """The 4+1 views of the project: the SA writes them (workflow `project`)."""
+    merge_role(specs_repo, "requirements")   # merges the project brief and architecture first
+    reports = ops.exit_gate(hc.for_pbi(cfg, hc.PROJECT), "architecture", hc.PROJECT, specs_repo,
+                            today=dt.date(2030, 1, 1))
+    assert reports, "no outputs checked"
+    assert {r.path: errors(r.findings) for r in reports if not r.ok} == {}
+
+
+def test_adr_log_needs_an_adr_file_a_known_action_and_a_reason_for_none(specs_repo, merge_role, cfg, tmp_path):
+    for r in ("requirements", "plan", "adr"):
+        merge_role(specs_repo, r)
+    path = specs_repo / "specs" / PBI / "adr-log.md"
+    good = path.read_text()
+    run = lambda text: errors(v.run(["adr_log"], v.Context(cfg=cfg, path=path, text=text, template="adr-log",   # noqa: E731
+                                                          pbi=PBI, today=dt.date(2030, 1, 1))))
+    assert run(good) == []
+    assert any("not one of created, updated" in f for f in run(good.replace("| created |", "| made |")))
+    assert any("no file ADR-09" in f for f in run(good.replace("ADR-01", "ADR-09")))
+    assert any("not an ADR id" in f for f in run(good.replace("| ADR-01 |", "| adr one |")))
+    none_needed = good.split("| Handoff |")[0] + "N/A: no ADR is needed, because the PBI follows the architecture.\n"
+    assert run(none_needed) == []
+    assert any("needs a reason" in f for f in run(good.split("| Handoff |")[0] + "N/A: -\n"))
+    assert any("no row" in f for f in run(good.split("| Handoff |")[0] + "Nothing yet.\n"))

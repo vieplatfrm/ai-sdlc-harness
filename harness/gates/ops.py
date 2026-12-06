@@ -9,6 +9,7 @@ from pathlib import Path
 
 from harness import config as hc
 from harness.handoffs import ANSWERS_FILE as HANDOFF_ANSWERS
+from harness.handoffs import NEW_FILE as HANDOFF_NEW
 from harness.handoffs import FILE as HANDOFFS_FILE
 from harness.progress import FILE as PROGRESS_FILE
 from harness.review import REPLIES_FILE
@@ -18,7 +19,7 @@ from harness import markdown as md
 from harness import validators as v
 
 PR_DESCRIPTION = ".harness/pr-description.md"   # agent writes it, never committed
-AGENT_FILES = (PR_DESCRIPTION, REPLIES_FILE, HANDOFF_ANSWERS)   # harness files the agent writes (never committed)
+AGENT_FILES = (PR_DESCRIPTION, REPLIES_FILE, HANDOFF_ANSWERS, HANDOFF_NEW)   # harness files the agent writes (never committed)
 SPEC_BRANCH_RE = re.compile(r"spec/(?P<pbi>[\w.-]+)/(?P<role>[\w-]+)")
 FEATURE_BRANCH_RE = re.compile(r"feature/(?P<pbi>[\w.]+)-(?P<task>T-?\d+)")
 
@@ -191,7 +192,7 @@ def stale(cfg: dict, repo: Path, pbi, ref: str, write: bool = False) -> list[str
     stale_set: set[str] = set()
     for name, data in fronts.items():
         for up, sha in (data.get("upstream") or {}).items():
-            current = gitutil.blob_sha(repo, ref, prefix + up)
+            current = gitutil.blob_sha(repo, ref, hc.spec_path(pbi, up))   # `project:<file>` is in specs/_project/
             if current is None or not current.startswith(str(sha)):
                 stale_set.add(name)
     changed = True

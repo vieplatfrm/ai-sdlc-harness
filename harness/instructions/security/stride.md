@@ -6,7 +6,7 @@
 - Write each real threat as a row in the Threats table: ID, threat, STRIDE category, control, ASVS ID.
 
 ## Template link
-`templates/solution-4plus1.md`, section "Threats".
+`templates/plan.md` and `templates/project-architecture.md`, section "Threats".
 
 ## Hard check
 `asvs` validator: each threat row has a STRIDE category and an ASVS ID.

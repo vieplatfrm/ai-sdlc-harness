@@ -29,6 +29,9 @@ def stale_entries(ctx: GateContext, name: str) -> list[str]:
     needed = [i.name for i in hc.role_inputs(ctx.cfg, producer)
               if i.kind == "file"] if producer else []
     problems = []
+    home = "project:" if name.startswith("project:") else ""   # a project file names its upstream in its own folder
+    needed = [n if n.startswith("project:") else home + n for n in needed]
+    upstream = {(k if k.startswith("project:") else home + k): v for k, v in upstream.items()}
     for up in sorted(set(needed) | set(upstream)):
         current = gitutil.blob_sha(ctx.repo, ctx.ref, ctx.path(up))
         recorded = upstream.get(up)
