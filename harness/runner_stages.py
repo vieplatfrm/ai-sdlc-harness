@@ -100,6 +100,26 @@ def run_git(repo: Path, *args: str, auth: bool = False) -> str:
     return proc.stdout
 
 
+def push_branch(step: Step, a, repo: str, branch: str) -> None:
+    """Push the work branch. A fresh run (not a review run) may meet a branch of an earlier cycle: its PR is merged
+    or closed, so the push is not a fast-forward (G71, a re-run of `architecture` after its PR #58 merged). Then and only
+    then the old branch is replaced, with --force-with-lease on the tip that was seen. An open PR on the branch is
+    never touched."""
+    wd = step.work_dir
+    try:
+        run_git(wd, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", auth=True)
+        return
+    except RuntimeError as exc:
+        has_open = getattr(a, "has_open_pr", None)
+        rejected = "non-fast-forward" in str(exc) or "fetch first" in str(exc)   # git words it by what it has locally
+        if not rejected or step.pr_number or has_open is None or has_open(repo, branch):
+            raise
+    tip = run_git(wd, "ls-remote", "origin", f"refs/heads/{branch}", auth=True).split()[0]
+    run_git(wd, "push", "-q", f"--force-with-lease=refs/heads/{branch}:{tip}", "origin",
+            f"HEAD:refs/heads/{branch}", auth=True)
+    step.audit("stale_branch_replaced", step="finish", result=branch, item=tip[:7])
+
+
 def _set_status(cfg: dict, pbi: str, state: str, step: str) -> None:
     try:
         adapter(cfg).set_status(pbi, state, step=step)
@@ -532,10 +552,10 @@ def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = 
         return {"outcome": "committed", "branch": branch, "cost": cost}
 
     head = run_git(wd, "rev-parse", "HEAD").strip()
-    if not rv or head != rv.get("head_sha"):
-        run_git(wd, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", auth=True)
     repo = pr_repo(step)
     a = adapter(step.cfg)
+    if not rv or head != rv.get("head_sha"):
+        push_branch(step, a, repo, branch)
     pbi_file = wd / ".harness" / "pbi.json"
     title_item = json.loads(pbi_file.read_text()).get("title", "") if pbi_file.is_file() else ""
     t = f" {step.task}" if step.task else ""
