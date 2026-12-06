@@ -156,6 +156,10 @@ class GitHubAdapter(PbiAdapter):
                              {"title": title, "head": head, "base": base, "body": body})
         return (pr or {}).get("html_url", "")
 
+    def has_open_pr(self, repo: str, head: str) -> bool:
+        owner = repo.split("/")[0]
+        return bool(self.gh.get(f"/repos/{repo}/pulls", state="open", head=f"{owner}:{head}") or [])
+
     def find_by_marker(self, marker: str) -> dict | None:
         """The issue of this repo whose body holds `marker` (an HTML comment), or None."""
         page = 1

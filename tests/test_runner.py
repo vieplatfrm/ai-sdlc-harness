@@ -710,3 +710,33 @@ def test_a_normal_run_passes_a_request_to_a_later_step(env, monkeypatch):
 def test_a_bad_handoff_file_needs_a_human(env, monkeypatch):
     monkeypatch.setenv("FAKE_NEW_HANDOFFS", '[{"to": "nobody", "request": "x"}]')
     assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 1
+
+
+# ---------------------------------------------------------------- G71: a branch left by an earlier cycle
+
+def _old_branch_on_origin(env, tmp_path):
+    """A merged PR left spec/<pbi>/requirements on origin, with a commit that main does not have."""
+    old = tmp_path / "old"
+    git(tmp_path, "clone", "-q", str(env["origin"]), str(old))
+    git(old, "switch", "-q", "-c", f"spec/{PBI}/requirements")
+    (old / "old.txt").write_text("an earlier cycle\n")
+    git(old, "add", ".")
+    git(old, "commit", "-q", "-m", "docs: old cycle")
+    git(old, "push", "-q", "origin", f"spec/{PBI}/requirements")
+    return git(old, "rev-parse", "HEAD").strip()
+
+
+def test_a_rerun_replaces_the_branch_of_a_closed_pr(env, tmp_path, monkeypatch):
+    old = _old_branch_on_origin(env, tmp_path)
+    monkeypatch.setattr(FakeAdapter, "has_open_pr", lambda self, repo, head: False, raising=False)
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    new = git(env["origin"], "rev-parse", f"spec/{PBI}/requirements").strip()
+    assert new != old and "old.txt" not in git(env["origin"], "ls-tree", "--name-only", "-r", new)
+
+
+def test_a_rerun_never_replaces_a_branch_with_an_open_pr(env, tmp_path, monkeypatch):
+    old = _old_branch_on_origin(env, tmp_path)
+    monkeypatch.setattr(FakeAdapter, "has_open_pr", lambda self, repo, head: True, raising=False)
+    with pytest.raises(RuntimeError, match="rejected"):
+        runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
+    assert git(env["origin"], "rev-parse", f"spec/{PBI}/requirements").strip() == old
