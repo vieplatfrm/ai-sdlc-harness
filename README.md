@@ -198,6 +198,11 @@ others need: the environments of the architecture, the deploy command with a smo
 nothing and every other PBI depends on it. The validator `pbi_table` enforces this (`project.foundation_pbi: false` turns it
 off). Real cloud resources and secrets stay with a person: they are deployment requests that `deploy` answers `pending-person`.
 
+**Pin a release.** A consumer workflow names the harness three ways: the reusable workflows (`@vX`), `harness_ref: vX`
+and a `git clone --branch vX`. Change one and CI runs other code than the workflow that calls it (G75). In the consumer
+repo run `harness pin v1.17.0`: it rewrites all of them, refuses a tag that does not exist in the harness repo
+(`--no-verify` skips that), and `harness pin --check` fails when they disagree. Then commit and open the PR.
+
 **Standard artifacts.** Each kind of document has one owner and one place.
 - `requirements.md` (BA) holds the product part (problem, value, scope, user stories, Definition of Ready) and the
   requirements (REQ, Gherkin, quality targets). The PBI issue comes from the project brief, so there is no separate product step.
