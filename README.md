@@ -151,7 +151,15 @@ ship with the harness:
 | Workflow | Steps (id: role) | Use |
 |---|---|---|
 | `sdlc` (default) | requirements: BA, plan: TL, adr: SA, test-spec: QE-1, implement: Dev (one run for each task), quality: QE-2, deploy: DevOps, demo: BA | The full chain: requirements, plan with the detailed design, ADRs, test spec, quality report, deployment and demo |
+| `technical` | requirements: TL, plan: TL, adr: SA, test-spec: QE-1, implement: Dev, quality: QE-2, deploy: DevOps, demo: TL | A PBI with no business behaviour (infrastructure, tooling, the Foundation). No BA: the TL writes the technical requirements (`requirements-technical`) and the demo. The other steps are the ones of `sdlc` |
 | `lite` | product: PO, build: PE | The PO writes the product file. The Product Engineer designs, builds and tests the whole PBI in one code PR (`feature/<pbi>`, notes in `docs/engineering/<pbi>.md`) |
+
+**A PBI picks its workflow.** A workflow may say `label:`; an issue with that label follows it (`technical` says
+`type:technical`). The workflow is read, in this order, from `HARNESS_WORKFLOW` (a run sets it for its hooks), the labels of
+the issue, the line `Workflow:` of `specs/<pbi>/progress.md` (written by `harness init`), and the `workflow:` default. The
+brief table has an optional **Type** column (`business` or `technical`); the harness puts the label on the issue it
+creates, and the PO marks the Foundation PBI `technical`. For an issue that already exists, add the label by hand. The
+`technical` workflow has the same step ids as `sdlc`, so status, CI and the orchestrator work the same way.
 
 Set `workflow: lite` in `harness-overrides.yaml` to use the small one. The step id names the branch
 (`spec/<pbi>/<step id>`), the run, the progress row and the `--role` of `harness run`. Status, `next`, `plan`, the

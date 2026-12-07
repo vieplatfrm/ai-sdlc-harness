@@ -153,7 +153,9 @@ def route_event(cfg: dict, repo: Path, event_name: str, event: dict, push_stale:
     jobs: list[dict] = []
     if event_name == "issues":
         if event.get("action") == "labeled" and (event.get("label") or {}).get("name") == gh.get("trigger_label", "ready"):
-            jobs.append(_job(hc.first_step(cfg), event["issue"]["number"]))
+            issue = event["issue"]
+            labels = [(lb or {}).get("name") for lb in issue.get("labels") or []]
+            jobs.append(_job(hc.first_step(hc.for_pbi(cfg, issue["number"], repo=repo, labels=labels)), issue["number"]))
     elif event_name == "repository_dispatch" and event.get("action") != "harness-review":
         payload = event.get("client_payload") or {}
         if event.get("action") == "harness-pbi-ready":
@@ -183,13 +185,14 @@ def route_event(cfg: dict, repo: Path, event_name: str, event: dict, push_stale:
         pbis = sorted({f.split("/")[1] for f in changed if f.startswith("specs/") and f.count("/") >= 2})
         marked: list[str] = []
         for pbi in pbis:
-            stale = ops.stale(cfg, repo, pbi, "HEAD", write=True)
+            pcfg = hc.for_pbi(cfg, pbi, repo=repo)   # G74: the workflow of this PBI
+            stale = ops.stale(pcfg, repo, pbi, "HEAD", write=True)
             for name in stale:
                 marked.append(f"specs/{pbi}/{name}")
-                role = hc.producer_of(cfg, Path(name).name)
-                if role and not hc.is_code_role(cfg, role):
+                role = hc.producer_of(pcfg, Path(name).name)
+                if role and not hc.is_code_role(pcfg, role):
                     jobs.append(_job(role, pbi))   # run the stale role again (D11)
-            jobs += [_job(n["role"], n["pbi"], n["task"]) for n in ops.next_roles(cfg, repo, pbi, "HEAD", changed)]
+            jobs += [_job(n["role"], n["pbi"], n["task"]) for n in ops.next_roles(pcfg, repo, pbi, "HEAD", changed)]
         if marked and push_stale:
             run_git(repo, "add", "--", *marked)
             run_git(repo, "-c", f"user.name={BOT_NAME}", "-c", f"user.email={BOT_EMAIL}", "commit", "-q",

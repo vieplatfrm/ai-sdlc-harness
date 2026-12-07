@@ -101,7 +101,8 @@ def current_run(data: dict | None = None, create: bool = False) -> Run:
 
 
 def load_cfg(run: Run) -> dict:
-    return hc.load_config(run.specs_dir or run.cwd, code_dir=run.code_dir)
+    cfg = hc.load_config(run.specs_dir or run.cwd, code_dir=run.code_dir)
+    return hc.for_pbi(cfg, run.pbi, repo=run.specs_dir or run.cwd) if run.pbi else cfg   # HARNESS_WORKFLOW names it
 
 
 def input_hash(obj) -> str:

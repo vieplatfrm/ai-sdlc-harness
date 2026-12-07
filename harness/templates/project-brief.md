@@ -37,9 +37,12 @@ Out of scope: {{what it does not deliver (Q2)}}.
 ## PBIs
 The harness opens one issue for each row after this brief is merged. A person starts a PBI with the `ready` label.
 
-| ID | Title | Summary | Priority | Depends on |
-|---|---|---|---|---|
-| {{P-01}} | {{Product catalog}} | {{one sentence: what the user can do}} | {{high}} | {{none}} |
+| ID | Title | Summary | Priority | Depends on | Type |
+|---|---|---|---|---|---|
+| {{P-01}} | {{Foundation: deployment base}} | {{one sentence: what it builds}} | {{high}} | {{none}} | {{technical}} |
+| {{P-02}} | {{Product catalog}} | {{one sentence: what the user can do}} | {{high}} | {{P-01}} | {{business}} |
+
+Type: `business` (default) or `technical`. A technical PBI has no business behaviour to specify (infrastructure, tooling, the deployment base): the TL writes its requirements and no BA is involved.
 
 ## Risks
 {{Risks to the project, or N/A: <reason>.}}

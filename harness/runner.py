@@ -86,6 +86,7 @@ class RunContext:
     code_clone: str | None = None
     work_dir: str | None = None        # worktree: ~/.harness/work/<run_id> (specs_dir, code_dir are in it)
     return_branch: str | None = None   # in-place: the branch to switch the clone back to
+    workflow: str | None = None        # the workflow of this PBI, chosen when the run starts (G74)
 
     def save(self) -> None:
         Path(self.audit_dir).mkdir(parents=True, exist_ok=True)
@@ -96,7 +97,8 @@ class RunContext:
         return cls(**json.loads((Path(audit_dir) / CONTEXT).read_text(encoding="utf-8")))
 
     def cfg(self) -> dict:
-        return hc.load_config(self.specs_clone or self.specs_dir, code_dir=self.code_clone or self.code_dir)
+        cfg = hc.load_config(self.specs_clone or self.specs_dir, code_dir=self.code_clone or self.code_dir)
+        return hc.for_pbi(cfg, self.pbi, repo=self.specs_clone or self.specs_dir, workflow=self.workflow)
 
     def step(self, cfg: dict | None = None) -> rs.Step:
         return rs.Step(cfg=cfg or self.cfg(), role=self.role, pbi=self.pbi, task=self.task,
@@ -152,6 +154,26 @@ def _specs_dir(args) -> Path:
     return Path(os.environ.get("HARNESS_SPECS_DIR") or args.repo).resolve()
 
 
+_ISSUE_LABELS: dict[str, list[str] | None] = {}
+
+
+def pbi_cfg(cfg: dict, pbi, specs_dir, offline: bool = False) -> dict:
+    """G74: the cfg of one PBI. Its workflow is picked by a label of its issue (a workflow says `label:`), else by
+    the `Workflow:` line of its progress file, else the default. Offline, or when GitHub does not answer, the issue
+    is not read."""
+    pbi = str(pbi)
+    labels = None
+    wanted = any((w or {}).get("label") for w in (cfg.get("workflows") or {}).values() if isinstance(w, dict))
+    if wanted and not offline and pbi != hc.PROJECT:
+        if pbi not in _ISSUE_LABELS:
+            try:
+                _ISSUE_LABELS[pbi] = list(rs.adapter(cfg).get_item(pbi).get("labels") or [])
+            except Exception:  # noqa: BLE001  the labels only choose a workflow: a failure falls back to the default
+                _ISSUE_LABELS[pbi] = None
+        labels = _ISSUE_LABELS[pbi]
+    return hc.for_pbi(cfg, pbi, repo=specs_dir, labels=labels)
+
+
 def new_context(args) -> RunContext:
     specs_dir = _specs_dir(args)
     if not (specs_dir / ".git").exists():
@@ -160,6 +182,7 @@ def new_context(args) -> RunContext:
     errors = hc.check_config(cfg)
     if errors:
         raise UsageError("config check failed:\n  " + "\n  ".join(errors))
+    cfg = pbi_cfg(cfg, args.pbi, specs_dir, bool(getattr(args, "offline", False)))
     role = args.role
     rcfg = hc.role_cfg(cfg, role)  # unknown role: ConfigError
     if rcfg.get("per") == "task" and not args.task:
@@ -182,7 +205,8 @@ def new_context(args) -> RunContext:
                      specs_dir=str(specs_dir), code_dir=str(code_dir) if code_dir else None,
                      run_id=run_id, audit_dir=str(audit_dir.resolve()), model=rs.model_for(cfg, role),
                      offline=bool(getattr(args, "offline", False)),
-                     specs_clone=str(specs_dir), code_clone=str(code_dir) if code_dir else None)
+                     specs_clone=str(specs_dir), code_clone=str(code_dir) if code_dir else None,
+                     workflow=hc.workflow_name(cfg))
     alog.init_run(audit_dir, run_id=run_id, role=role, pbi_id=ctx.pbi, task=ctx.task,
                   source="ci" if in_ci() else "local", harness_version=cfg.get("harness_version"),
                   template_version=cfg.get("template_version"), model=ctx.model,
@@ -412,6 +436,8 @@ def agent_env(ctx: RunContext, cfg: dict) -> dict:
         "HARNESS_TASK": ctx.task or "", "HARNESS_RUN_ID": ctx.run_id, "HARNESS_AUDIT_DIR": ctx.audit_dir,
         "HARNESS_SPECS_DIR": ctx.specs_dir, "HARNESS_BASE": f"origin/{base}",
     })
+    if ctx.workflow:
+        env["HARNESS_WORKFLOW"] = ctx.workflow   # the hooks and the gate of this run read the same workflow
     if ctx.code_dir:
         env["HARNESS_CODE_DIR"] = ctx.code_dir
     return env
@@ -618,7 +644,7 @@ READY = ("READY", "PASS (partial)")
 
 def pbi_status(args) -> list[dict]:
     specs_dir = _specs_dir(args)
-    cfg = hc.for_pbi(hc.load_config(specs_dir), args.pbi)
+    cfg = pbi_cfg(hc.load_config(specs_dir), args.pbi, specs_dir, args.offline)
     ref = specs_ref(cfg, specs_dir, args.offline)
     gh = _github(args.offline)
     repos = cfg.get("repos") or {}
@@ -794,7 +820,7 @@ def cmd_orchestrate(args) -> int:
     if not args.pbi:
         raise UsageError("give --pbi N, or --project for the project workflow")
     pbi = str(args.pbi)
-    cfg = hc.for_pbi(cfg, pbi)
+    cfg = pbi_cfg(cfg, pbi, specs_dir)
     if args.chat:
         argv = orchestrator_argv(pbi)
         if args.dry_run:
@@ -909,7 +935,7 @@ def cmd_project_init(args) -> int:
 def cmd_plan(args) -> int:
     """What to do next for a PBI: the declared workflow, the live state and the progress file (G57)."""
     specs_dir = _specs_dir(args)
-    cfg = hc.for_pbi(hc.load_config(specs_dir), args.pbi)
+    cfg = pbi_cfg(hc.load_config(specs_dir), args.pbi, specs_dir, args.offline)
     rows = pbi_status(args)
     record = gitutil.show(specs_dir, specs_ref(cfg, specs_dir, args.offline), progress.path(args.pbi))
     ref = specs_ref(cfg, specs_dir, args.offline)
@@ -922,7 +948,7 @@ def cmd_plan(args) -> int:
 def cmd_init(args) -> int:
     """Open the PR that adds specs/<pbi>/progress.md (G56). CI does this when a PBI becomes ready."""
     specs_dir = _specs_dir(args)
-    cfg = hc.for_pbi(hc.load_config(specs_dir), args.pbi)
+    cfg = pbi_cfg(hc.load_config(specs_dir), args.pbi, specs_dir, args.offline)
     if not args.offline:
         rs.run_git(specs_dir, "fetch", "-q", "origin", auth=True)
     rows = None
@@ -944,7 +970,7 @@ def cmd_init(args) -> int:
 def cmd_complete(args) -> int:
     """Mark a finished PBI: Project status Done and no running labels on the issue (G64)."""
     specs_dir = _specs_dir(args)
-    cfg = hc.for_pbi(hc.load_config(specs_dir), args.pbi)
+    cfg = pbi_cfg(hc.load_config(specs_dir), args.pbi, specs_dir)
     rows = pbi_status(argparse.Namespace(pbi=args.pbi, repo=str(specs_dir), offline=False,
                                          code_dir=getattr(args, "code_dir", None)))
     open_rows = [r for r in rows if progress.state_of(r)[0] != "done"]

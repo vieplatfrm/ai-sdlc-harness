@@ -175,6 +175,8 @@ def pbi_issues_of_brief(cfg: dict, brief_text: str, a=None) -> list[dict]:
         pid, title, summary = cells[0], cells[1], cells[2] if len(cells) > 2 else ""
         priority = cells[3] if len(cells) > 3 else ""
         depends = cells[4] if len(cells) > 4 else ""
+        kind = cells[5].strip().lower() if len(cells) > 5 else ""
+        type_label = ((cfg.get("workflows") or {}).get(kind) or {}).get("label") if kind else None   # G74
         marker = f"<!-- harness:brief-item:{pid} -->"
         found = a.find_by_marker(marker)
         if found:
@@ -187,7 +189,7 @@ def pbi_issues_of_brief(cfg: dict, brief_text: str, a=None) -> list[dict]:
         if depends and depends.lower() not in ("-", "none", "n/a"):
             text.append(f"Depends on: {depends}. Start this PBI after those are done.")
         text += ["", marker]
-        made = a.create_item(title, "\n".join(text))
+        made = a.create_item(title, "\n".join(text), [type_label] if type_label else None)
         put_on_board(cfg, a, made["number"])
         out.append({"id": pid, "outcome": "created", **made})
     return out
@@ -552,7 +554,7 @@ def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = 
         if progress_rows and (wd / progress.path(step.pbi)).is_file():
             # G56: the progress file travels with the role's PR. Only when `harness init` already merged it:
             # a PR that adds it too would conflict with the init PR
-            progress.write(wd, step.pbi, progress_rows)
+            progress.write(wd, step.pbi, progress_rows, hc.workflow_name(step.cfg))
             paths.append(progress.path(step.pbi))
         if paths:
             run_git(wd, "add", "--", *paths)
@@ -613,7 +615,7 @@ def init_pbi(cfg: dict, repo: Path, pbi: str, a=None, rows: list[dict] | None = 
     base = f"origin/{default}" if gitutil.git(repo, "rev-parse", "--verify", "-q", f"origin/{default}").strip() else "HEAD"
     run_git(repo, "switch", "-q", "-C", branch, base)
     # rows: the live state, for a PBI that already has work (G60). None: a new PBI, every step waits
-    progress.write(repo, pbi, rows or progress.file_rows(cfg, progress.default_rows(cfg, pbi)))
+    progress.write(repo, pbi, rows or progress.file_rows(cfg, progress.default_rows(cfg, pbi)), hc.workflow_name(cfg))
     run_git(repo, "add", "--", progress.path(pbi))
     run_git(repo, "-c", f"user.name={BOT_NAME}", "-c", f"user.email={BOT_EMAIL}", "commit", "-q",
             "-m", f"docs(specs): add the progress file for PBI #{pbi}", "-m", f"Refs: PBI #{pbi}")
