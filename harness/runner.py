@@ -967,6 +967,15 @@ def cmd_init(args) -> int:
     return EXIT_OK
 
 
+def cmd_pin(args) -> int:
+    """G75: one version for every harness reference in .github/workflows/harness.yml."""
+    from harness import pin
+    code, lines = pin.run(Path(args.repo).resolve(), args.version, check=args.check, verify=not args.no_verify)
+    for ln in lines:
+        say(ln)
+    return code
+
+
 def cmd_complete(args) -> int:
     """Mark a finished PBI: Project status Done and no running labels on the issue (G64)."""
     specs_dir = _specs_dir(args)
@@ -1101,6 +1110,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp = step_args(sub.add_parser("finish", help="stamp, exit gate, commit, push, PR, status"), new=False)
     sp.add_argument("--no-pr", action="store_true")
     sp.set_defaults(fn=cmd_finish)
+
+    sp = sub.add_parser("pin", help="point every harness reference of this repo's workflow at one release")
+    sp.add_argument("version", nargs="?", help="release tag, for example v1.17.0 (omit to only check)")
+    sp.add_argument("--repo", default=".", help="the consumer repo (default: .)")
+    sp.add_argument("--check", action="store_true", help="only report: exit 1 when the references disagree")
+    sp.add_argument("--no-verify", action="store_true", help="do not ask GitHub whether the tag exists")
+    sp.set_defaults(fn=cmd_pin)
 
     sp = sub.add_parser("complete", help="mark a finished PBI: Project status Done, running labels off")
     sp.add_argument("--repo", default=".")
