@@ -427,9 +427,13 @@ def check_pbi_table(ctx: Context) -> list[Finding]:
     for cells in rows:
         pid = cells[0]
         if len(cells) < 5:
-            out.append(Finding(v, f"{pid}: the row needs 5 cells (ID, Title, Summary, Priority, Depends on)"))
+            out.append(Finding(v, f"{pid}: the row needs 5 cells (ID, Title, Summary, Priority, Depends on) and an optional Type"))
             continue
         _, title, summary, priority, depends = cells[:5]
+        kind = cells[5].strip().lower() if len(cells) > 5 else ""
+        known = {n for n, w in (ctx.cfg.get("workflows") or {}).items() if isinstance(w, dict) and w.get("label")}
+        if kind not in ("", "-", "business", "n/a") and kind not in known:
+            out.append(Finding(v, f"{pid}: type '{kind}' is not one of business, {', '.join(sorted(known))}"))
         if not title or not summary:
             out.append(Finding(v, f"{pid}: title and summary are required"))
         if priority.lower() not in ("high", "medium", "low"):

@@ -41,6 +41,8 @@ def _load(args) -> dict:
     errors = hc.check_config(cfg)
     if errors:
         raise hc.ConfigError("config check failed:\n  " + "\n  ".join(errors))
+    if getattr(args, "pbi", None):
+        cfg = hc.for_pbi(cfg, args.pbi, repo=args.repo)   # G74: the workflow of this PBI
     if getattr(args, "role", None):
         hc.role_cfg(cfg, args.role)
     return cfg
@@ -216,12 +218,12 @@ def cmd_ci(args) -> int:
         m = ops.SPEC_BRANCH_RE.fullmatch(branch)
         if m:
             pbi, role = m.group("pbi"), m.group("role")
-            for f in ops.scope(cfg, role, pbi, repo, args.base, args.head):
+            for f in ops.scope(hc.for_pbi(cfg, pbi, repo=repo), role, pbi, repo, args.base, args.head):
                 fail(f"P1: role {role} may not change {f}")
             pairs.add((pbi, role))
         for pbi, role in sorted(pairs):
             print(f"--- exit validators: role={role} pbi={pbi}")
-            reports += ops.exit_gate(cfg, role, pbi, repo)
+            reports += ops.exit_gate(hc.for_pbi(cfg, pbi, repo=repo), role, pbi, repo)
         if args.event == "pull_request":
             for f in changed:
                 if f.startswith("specs/") and f.endswith(".md") and (repo / f).is_file():
@@ -235,6 +237,8 @@ def cmd_ci(args) -> int:
                         fail(f"{f}: status is draft. A draft cannot merge")
     else:
         owner = hc.role_for_branch(cfg, branch)
+        if owner:
+            cfg = hc.for_pbi(cfg, owner["pbi"], repo=repo)   # G74
         if owner and hc.is_code_role(cfg, owner["role"]):
             reports += ops.exit_gate(cfg, owner["role"], owner["pbi"], repo, task=owner["task"],
                                      code_repo=code, base=args.base, head=args.head, branch=branch)

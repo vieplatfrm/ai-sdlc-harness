@@ -740,3 +740,49 @@ def test_a_rerun_never_replaces_a_branch_with_an_open_pr(env, tmp_path, monkeypa
     with pytest.raises(RuntimeError, match="rejected"):
         runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"])
     assert git(env["origin"], "rev-parse", f"spec/{PBI}/requirements").strip() == old
+
+
+# ---------------------------------------------------------------- G74: the labels of the issue choose the workflow
+
+def _technical_issue(env, monkeypatch):
+    monkeypatch.setattr(runner, "_ISSUE_LABELS", {})
+    env["adapter"].get_item = lambda item_id: {"id": str(item_id), "title": "Foundation", "body": "...",
+                                               "labels": ["ready", "type:technical"], "url": "u"}
+
+
+def test_the_labels_of_the_issue_choose_the_workflow(env, monkeypatch):
+    cfg = hc.load_config(env["repo"])
+    monkeypatch.setattr(runner, "_ISSUE_LABELS", {})
+    assert hc.workflow_name(runner.pbi_cfg(cfg, PBI, env["repo"])) == "sdlc"                  # label `ready` only
+    _technical_issue(env, monkeypatch)
+    assert hc.workflow_name(runner.pbi_cfg(cfg, PBI, env["repo"])) == "technical"
+    monkeypatch.setattr(runner, "_ISSUE_LABELS", {})
+    assert hc.workflow_name(runner.pbi_cfg(cfg, PBI, env["repo"], offline=True)) == "sdlc"       # offline: no issue read
+    monkeypatch.setattr(runner, "_ISSUE_LABELS", {})
+    env["adapter"].get_item = lambda item_id: (_ for _ in ()).throw(RuntimeError("no network"))
+    assert hc.workflow_name(runner.pbi_cfg(cfg, PBI, env["repo"])) == "sdlc"                  # GitHub down: the default
+
+
+def test_a_technical_pbi_runs_the_technical_first_step(env, monkeypatch, capsys):
+    """The progress file of the PBI says `Workflow: technical`, so even an offline command follows it."""
+    monkeypatch.setattr(runner, "_ISSUE_LABELS", {})
+    spec = env["repo"] / "specs" / PBI
+    spec.mkdir(parents=True)
+    (spec / "progress.md").write_text("# Progress: PBI #123\n\nWorkflow: technical\n\n| Step |\n")
+    git(env["repo"], "add", ".")
+    git(env["repo"], "commit", "-q", "-m", "docs(specs): progress")
+    git(env["repo"], "push", "-q", "origin", "main")
+    git(env["repo"], "fetch", "-q", "origin")
+    assert runner.main(["plan", "--pbi", PBI, "--repo", str(env["repo"]), "--offline", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["workflow"] == "technical" and out["next"][0]["command"] == f"harness run --role requirements --pbi {PBI}"
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    ctx = only_run(env["audit"])
+    argv = json.loads((Path(ctx.audit_dir) / "agent-argv.json").read_text())
+    assert argv[argv.index("--agent") + 1] == "sdlc-harness:tl-requirements" and ctx.workflow == "technical"
+    assert ("set_status", "in_review", "TL requirements") in env["adapter"].calls
+
+
+def test_init_records_the_workflow_in_the_progress_file(env):
+    assert runner.main(["init", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    assert "Workflow: sdlc" in git(env["origin"], "show", f"progress/{PBI}:specs/{PBI}/progress.md")

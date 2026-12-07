@@ -423,3 +423,57 @@ def test_issues_of_the_brief_are_put_on_the_project_board_once(cfg):
     rs.pbi_issues_of_brief(with_backlog, BRIEF, b)
     assert {s for _, s in b.board} == {"backlog"}
     rs._ON_BOARD.clear()
+
+
+# ---------------------------------------------------------------- G74: a technical PBI follows its own workflow
+
+def test_the_type_column_is_optional_and_must_name_a_workflow_with_a_label(cfg):
+    rows = ("| P-01 | Foundation | a | high | none | technical |\n| P-02 | Catalog | a | high | P-01 | business |\n"
+            "| P-03 | Cart | a | high | P-02 |\n")
+    assert errors(v.run(["pbi_table"], ctx_for(cfg, table(rows), "project-brief"))) == []
+    bad = "| P-01 | Foundation | a | high | none | infra |\n"
+    assert any("type 'infra'" in f for f in errors(v.run(["pbi_table"], ctx_for(cfg, table(bad), "project-brief"))))
+
+
+def test_a_technical_row_opens_an_issue_with_the_workflow_label(cfg):
+    class LabelAdapter(IssueAdapter):
+        pass
+    a = LabelAdapter()
+    brief = BRIEF.replace("| high | none |\n| P-02", "| high | none | technical |\n| P-02", 1)
+    rs._ON_BOARD.clear()
+    rs.pbi_issues_of_brief(cfg, brief, a)
+    assert a.items["<!-- harness:brief-item:P-01 -->"]["labels"] == ["type:technical"]
+    assert a.items["<!-- harness:brief-item:P-02 -->"]["labels"] == []
+    rs._ON_BOARD.clear()
+
+
+def test_the_technical_workflow_has_no_ba_and_shares_the_other_steps(cfg):
+    tech = hc.resolve({**copy.deepcopy(cfg), "workflow": "technical"})
+    assert hc.roles(tech) == hc.roles(cfg)                                    # the same step ids
+    assert tech["roles"]["requirements"]["role"] == "tl-requirements" and cfg["roles"]["requirements"]["role"] == "ba"
+    assert tech["roles"]["demo"]["role"] == "tl-demo" and cfg["roles"]["demo"]["role"] == "ba-demo"
+    assert not {"ba", "ba-demo"} & {r["role"] for r in tech["roles"].values()}
+    assert tech["roles"]["plan"]["role"] == "tl" and tech["roles"]["adr"]["role"] == "sa"
+    assert hc.check_config(tech) == []
+
+
+def test_a_pbi_workflow_comes_from_the_env_the_labels_the_progress_file_or_the_default(cfg, tmp_path, monkeypatch):
+    monkeypatch.delenv("HARNESS_WORKFLOW", raising=False)
+    assert hc.workflow_name(hc.for_pbi(cfg, "9")) == "sdlc"                                  # the default
+    assert hc.workflow_name(hc.for_pbi(cfg, "9", labels=["ready", "type:technical"])) == "technical"
+    (tmp_path / "specs" / "9").mkdir(parents=True)
+    (tmp_path / "specs" / "9" / "progress.md").write_text("# Progress\n\nWorkflow: technical\n\n| Step |\n")
+    assert hc.workflow_name(hc.for_pbi(cfg, "9", repo=tmp_path)) == "technical"              # the progress file
+    assert hc.workflow_name(hc.for_pbi(cfg, "9", repo=tmp_path, labels=[])) == "technical"
+    monkeypatch.setenv("HARNESS_WORKFLOW", "sdlc")                                           # a run's hooks
+    assert hc.workflow_name(hc.for_pbi(cfg, "9", repo=tmp_path, labels=["type:technical"])) == "sdlc"
+    monkeypatch.setenv("HARNESS_WORKFLOW", "project")                                        # never a project workflow
+    assert hc.workflow_name(hc.for_pbi(cfg, "9")) == "sdlc"
+
+
+def test_two_workflows_may_not_share_a_label(cfg):
+    bad = copy.deepcopy(cfg)
+    bad["workflows"]["lite"]["label"] = "type:technical"
+    assert any("also selects workflow" in e for e in hc.check_config(bad))
+    bad["workflows"]["lite"]["label"] = ""
+    assert any("must be a label name" in e for e in hc.check_config(bad))

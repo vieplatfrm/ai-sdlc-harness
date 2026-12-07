@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.16.3
+harness_version: 1.17.0
 template_version: 1.1.0
 
 pbi:
@@ -114,7 +114,8 @@ workflows:
             kind: diagram
             optional: true
 
-      - id: plan
+      - &step-plan
+        id: plan
         role: tl
         reads_code: true
         needs:
@@ -143,7 +144,8 @@ workflows:
             kind: diagram
             optional: true
 
-      - id: adr
+      - &step-adr
+        id: adr
         role: sa
         needs:
           - plan
@@ -164,7 +166,8 @@ workflows:
             validators:
               - template
 
-      - id: test-spec
+      - &step-test-spec
+        id: test-spec
         role: qe1
         needs:
           - plan
@@ -191,7 +194,8 @@ workflows:
               - budget
               - trace
 
-      - id: implement
+      - &step-implement
+        id: implement
         role: dev
         needs:
           - test-spec
@@ -221,7 +225,8 @@ workflows:
               - trace
               - deploy_requests
 
-      - id: quality
+      - &step-quality
+        id: quality
         role: qe2
         reads_code: true
         needs:
@@ -239,7 +244,8 @@ workflows:
               - budget
               - trace
 
-      - id: deploy
+      - &step-deploy
+        id: deploy
         role: devops
         reads_code: true
         needs:
@@ -278,6 +284,60 @@ workflows:
               - budget
               - trace                  # a result for every REQ
               - findings               # typed findings; open_findings matches the table
+
+
+  technical:
+    label: type:technical            # an issue with this label follows this workflow (the brief table has a Type column)
+    description: A PBI with no business behaviour to specify (infrastructure, tooling, deployment base). The TL writes the technical requirements and the demo; no BA. Every other step is the one of `sdlc`.
+    max_parallel: 1
+    done_when:
+      - file: demo.md
+        field: open_findings
+        equals: 0
+    steps:
+      - id: requirements
+        role: tl-requirements
+        reads_code: true
+        inputs:
+          - pbi
+          - project:brief.md
+          - project:architecture.md
+        outputs:
+          - path: specs/{pbi}/requirements.md
+            template: requirements-technical   # problem, scope, technical requirements, Gherkin, quality requirements
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - questions
+              - gherkin
+              - iso29148
+              - iso25010
+      - *step-plan
+      - *step-adr
+      - *step-test-spec
+      - *step-implement
+      - *step-quality
+      - *step-deploy
+      - id: demo
+        role: tl-demo
+        needs:
+          - deploy
+        inputs:
+          - requirements.md
+          - deployment.md
+          - quality-report.md
+        outputs:
+          - path: specs/{pbi}/demo.md
+            template: demo-report
+            validators:
+              - frontmatter
+              - template
+              - ste
+              - budget
+              - trace
+              - findings
 
   project:
     scope: project                   # not a PBI workflow: it runs once, on the pseudo PBI `_project` (files in specs/_project/)
@@ -425,6 +485,18 @@ roles:
     agent: sdlc-harness:ba-demo
     model: standard
 
+  tl-requirements:
+    label: TL requirements
+    title: Technical Lead (technical requirements)
+    agent: sdlc-harness:tl-requirements
+    model: standard
+
+  tl-demo:
+    label: TL demo
+    title: Technical Lead (demo)
+    agent: sdlc-harness:tl-demo
+    model: standard
+
   po-brief:
     label: PO brief
     title: Product Owner (project brief)
@@ -486,6 +558,7 @@ budgets:                             # P5. Over budget: see D24
     requirements: 260
     project-architecture: 250
     adr-log: 60
+    requirements-technical: 200
     plan: 240
     test-spec: 200
     quality-report: 120

@@ -154,14 +154,53 @@ def project_workflow_name(cfg: dict) -> str | None:
                  if isinstance(w, dict) and w.get("scope") == "project"), None)
 
 
-def for_pbi(cfg: dict, pbi: Any) -> dict:
-    """cfg for the item that a command works on: the project workflow for the pseudo PBI `_project`,
-    else the active PBI workflow. A command that knows its PBI calls this once after it loads the config."""
+def workflow_for_labels(cfg: dict, labels) -> str | None:
+    """G74: a PBI workflow names the issue label that selects it (`label:`), for example `type:technical`."""
+    have = {str(x) for x in labels or []}
+    for n, w in (cfg.get("workflows") or {}).items():
+        if isinstance(w, dict) and w.get("scope", "pbi") == "pbi" and w.get("label") and str(w["label"]) in have:
+            return n
+    return None
+
+
+WORKFLOW_LINE = re.compile(r"^Workflow:\s*([\w-]+)\s*$", re.M)
+
+
+def workflow_in_progress(repo: str | Path | None, pbi: Any) -> str | None:
+    """The workflow that `harness init` wrote into specs/<pbi>/progress.md, read from the working tree."""
+    if repo is None:
+        return None
+    p = Path(repo) / f"specs/{pbi}/progress.md"
+    try:
+        m = WORKFLOW_LINE.search(p.read_text(encoding="utf-8")) if p.is_file() else None
+    except OSError:
+        return None
+    return m.group(1) if m else None
+
+
+def pbi_workflow(cfg: dict, pbi: Any, repo: str | Path | None = None, labels=None) -> str:
+    """Which workflow a PBI follows. In this order: HARNESS_WORKFLOW (a run sets it for its hooks), the labels of
+    the issue, the line `Workflow:` of the progress file, the default `workflow:` of the config."""
+    flows = cfg.get("workflows") or {}
+    for found in (os.environ.get("HARNESS_WORKFLOW"), workflow_for_labels(cfg, labels),
+                  workflow_in_progress(repo, pbi)):
+        if found and found in flows and (flows[found] or {}).get("scope", "pbi") == "pbi":
+            return found
+    return workflow_name(cfg)
+
+
+def for_pbi(cfg: dict, pbi: Any, repo: str | Path | None = None, labels=None, workflow: str | None = None) -> dict:
+    """cfg for the item that a command works on: the project workflow for the pseudo PBI `_project`, else the
+    workflow of the PBI (`pbi_workflow`; `workflow` forces it). A command that knows its PBI calls this once
+    after it loads the config."""
     name = project_workflow_name(cfg)
     if str(pbi) == PROJECT:
         if not name:
             raise ConfigError("no workflow has `scope: project`")
         return {**cfg, "roles": cfg.get("project_roles") or {}, "workflow": name}
+    chosen = workflow or pbi_workflow(cfg, pbi, repo, labels)
+    if chosen != workflow_name(cfg):
+        return resolve({**cfg, "workflow": chosen})
     return cfg
 
 
@@ -372,6 +411,19 @@ def check_workflow(cfg: dict) -> list[str]:
     for n, sc in scopes.items():
         if sc not in ("pbi", "project"):
             errors.append(f"workflows.{n}.scope: must be pbi or project")
+    labels: dict[str, str] = {}
+    for n, w in flows.items():
+        label = (w or {}).get("label")
+        if label is None:
+            continue
+        if not isinstance(label, str) or not label.strip():
+            errors.append(f"workflows.{n}.label: must be a label name")
+        elif scopes[n] == "project":
+            errors.append(f"workflows.{n}.label: a project workflow is not chosen by a label")
+        elif label in labels:
+            errors.append(f"workflows.{n}.label: '{label}' also selects workflow '{labels[label]}'")
+        else:
+            labels[label] = n
     if sum(sc == "project" for sc in scopes.values()) > 1:
         errors.append("workflows: only one workflow may have `scope: project`")
     for rname, rcfg_ in pool.items():

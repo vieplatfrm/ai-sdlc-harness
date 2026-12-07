@@ -64,19 +64,20 @@ def _cell(text) -> str:
     return " ".join(str(text or "-").split()).replace("|", "\\|")
 
 
-def render(pbi, rows: list[dict]) -> str:
+def render(pbi, rows: list[dict], workflow: str | None = None) -> str:
     nxt = next((r for r in rows if r["state"] != "done"), None)
     head = [f"# Progress: PBI #{pbi}", "",
             "The harness writes this file with each spec PR. It shows the state when that PR opened. "
             "For the live state run `harness status --pbi " + str(pbi) + "`. Do not edit it.", "",
             f"Current step: {nxt['step']} ({nxt['state']})" if nxt else "Current step: none, all steps are done",
+            *([f"Workflow: {workflow}"] if workflow else []),
             "", "| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
     body = ["| " + " | ".join(_cell(r[c.lower()]) for c in COLUMNS) + " |" for r in rows]
     return "\n".join(head + body) + "\n"
 
 
-def write(work_dir: Path, pbi, rows: list[dict]) -> Path:
+def write(work_dir: Path, pbi, rows: list[dict], workflow: str | None = None) -> Path:
     p = Path(work_dir) / path(pbi)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(render(pbi, rows), encoding="utf-8")
+    p.write_text(render(pbi, rows, workflow), encoding="utf-8")
     return p
