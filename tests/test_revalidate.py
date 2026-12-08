@@ -41,11 +41,21 @@ def test_revalidate_dispatches_for_the_last_change(specs_repo, merge_role, capsy
 
 
 def test_the_workflows_wire_the_dispatch():
-    reusable = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text())
-    assert "revalidate_sha" in reusable[True]["workflow_call"]["inputs"]
+    reusable = yaml.safe_load((ROOT / ".github/workflows/revalidate.yml").read_text())
+    assert "sha" in reusable[True]["workflow_call"]["inputs"] and reusable["permissions"]["statuses"] == "write"
+    shared = yaml.safe_load((ROOT / ".github/workflows/validate.yml").read_text())
+    assert "statuses" not in shared["permissions"]   # the code repo grants none: a call would fail to start
     wf = yaml.safe_load((ROOT / "examples/specs-repo/.github/workflows/harness.yml").read_text())
     assert "revalidate_sha" in wf[True]["workflow_dispatch"]["inputs"]
-    validate = wf["jobs"]["validate"]
-    assert "workflow_dispatch" in validate["if"] and validate["permissions"]["statuses"] == "write"
-    assert validate["with"]["revalidate_sha"] == "${{ inputs.revalidate_sha }}"
+    job = wf["jobs"]["revalidate"]
+    assert job["uses"].split("@")[0].endswith("/revalidate.yml") and job["permissions"]["statuses"] == "write"
+    assert job["with"]["sha"] == "${{ inputs.revalidate_sha }}" and "workflow_dispatch" in job["if"]
+    assert "workflow_dispatch" not in wf["jobs"]["validate"]["if"]
     assert "workflow_dispatch" in wf["jobs"]["route"]["if"]
+
+
+def test_project_adr_files_belong_to_the_project_workflow(cfg):
+    """G76: an ADR change under specs/_project is the architecture step's, not the per-PBI adr step's."""
+    from harness.gates import ops
+    pairs = ops.owners_of_changes(cfg, ["specs/_project/adr/ADR-01.md", "specs/_project/architecture.md"])
+    assert pairs == {("_project", "architecture")}

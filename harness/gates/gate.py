@@ -214,7 +214,7 @@ def cmd_ci(args) -> int:
         print(f"FAIL  {msg}")
 
     if args.kind == "specs":
-        pairs = ops.owners_of_changes(cfg, changed)
+        pairs = ops.owners_of_changes(cfg, changed, repo=repo)
         m = ops.SPEC_BRANCH_RE.fullmatch(branch)
         if m:
             pbi, role = m.group("pbi"), m.group("role")

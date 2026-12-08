@@ -1,0 +1,81 @@
+# Reusable workflow (G76): validate one old commit of the specs repo again with this harness.
+# E3 reads CI on the commit that last changed an input. A re-run of a failed job uses that commit's workflow, so a
+# failure made by an older harness stays. `harness revalidate --file <path>` dispatches the specs workflow, whose
+# `revalidate` job calls this. It runs the validators of the commit's changes and posts the status
+# harness/revalidate on that commit, which E3 reads before the check runs. This run passes either way, so it puts no
+# failure on the head of the default branch. Only the specs repo calls it: the caller grants statuses: write.
+name: harness-revalidate
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: the commit of the default branch to validate again
+        type: string
+        required: true
+      harness_repo:
+        type: string
+        required: true
+      harness_ref:
+        type: string
+        required: true
+    secrets:
+      HARNESS_APP_ID:
+        required: true
+      HARNESS_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+  statuses: write
+
+jobs:
+  revalidate:
+    name: harness revalidate
+    runs-on: ubuntu-latest
+    steps:
+      - name: App token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.HARNESS_APP_ID }}
+          private-key: ${{ secrets.HARNESS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Check out the harness (outside the workspace)
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          echo "HARNESS_HOME=$RUNNER_TEMP/harness" >> "$GITHUB_ENV"
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
+            clone --quiet --depth 1 --branch "${{ inputs.harness_ref }}" \
+            "https://github.com/${{ inputs.harness_repo }}.git" "$RUNNER_TEMP/harness"
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install --quiet pyyaml
+
+      - name: Validators, then the status
+        env:
+          SHA: ${{ inputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          python "$HARNESS_HOME/harness/gates/gate.py" ci --kind specs \
+            --repo "$GITHUB_WORKSPACE" --code-repo "$GITHUB_WORKSPACE" --base "$SHA~1" --head HEAD \
+            --branch "${{ github.event.repository.default_branch }}" --event push
+          code=$?
+          set -e
+          state=success; [ "$code" -eq 0 ] || state=failure
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$state" -f context=harness/revalidate \
+            -f description="validators again with harness ${{ inputs.harness_ref }}" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+          echo "harness/revalidate=$state on $SHA"

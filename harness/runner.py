@@ -970,7 +970,7 @@ def cmd_init(args) -> int:
 def cmd_revalidate(args) -> int:
     """G76: E3 reads CI on the commit that last changed an input. A failure made by an older harness stays there,
     because a re-run uses that commit's workflow. This dispatches the specs workflow of the default branch with
-    `revalidate_sha`: it checks out that commit, runs its validators with the pinned harness and posts the
+    `revalidate_sha`; its `revalidate` job (revalidate.yml) checks out that commit, runs its validators with the pinned harness and posts the
     `harness/revalidate` status on it, which E3 reads before the old check runs."""
     repo = Path(args.repo).resolve()
     gitutil.git(repo, "fetch", "--quiet", "origin", check=False)
@@ -993,7 +993,7 @@ def cmd_revalidate(args) -> int:
     proc = subprocess.run(argv, capture_output=True, text=True)
     if proc.returncode != 0:
         say((proc.stderr or proc.stdout).strip())
-        say("The specs workflow needs the `workflow_dispatch` input `revalidate_sha` (examples/specs-repo, v1.19.0).")
+        say("The specs workflow needs the `workflow_dispatch` input `revalidate_sha` and the `revalidate` job (examples/specs-repo, v1.19.1).")
         return 1
     say(f"dispatched. When the run ends, {sha[:8]} has the status harness/revalidate: "
         f"gh run list -R {slug} -w harness.yml -L 1")
