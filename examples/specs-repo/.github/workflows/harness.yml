@@ -33,16 +33,24 @@ permissions:
 
 jobs:
   validate:
-    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
-      statuses: write # the harness/revalidate status (G76)
-    uses: <org>/ai-sdlc-harness/.github/workflows/validate.yml@v1.19.0
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    uses: <org>/ai-sdlc-harness/.github/workflows/validate.yml@v1.19.1
     with:
       kind: specs
-      revalidate_sha: ${{ inputs.revalidate_sha }}
       harness_repo: <org>/ai-sdlc-harness
-      harness_ref: v1.19.0
+      harness_ref: v1.19.1
+    secrets: inherit
+
+  revalidate: # `harness revalidate` (G76)
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      statuses: write # the harness/revalidate status
+    uses: <org>/ai-sdlc-harness/.github/workflows/revalidate.yml@v1.19.1
+    with:
+      sha: ${{ inputs.revalidate_sha }}
+      harness_repo: <org>/ai-sdlc-harness
+      harness_ref: v1.19.1
     secrets: inherit
 
   route:
@@ -68,7 +76,7 @@ jobs:
         run: |
           echo "HARNESS_HOME=$RUNNER_TEMP/harness" >> "$GITHUB_ENV"
           git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" \
-            clone --quiet --depth 1 --branch v1.19.0 "https://github.com/<org>/ai-sdlc-harness.git" "$RUNNER_TEMP/harness"
+            clone --quiet --depth 1 --branch v1.19.1 "https://github.com/<org>/ai-sdlc-harness.git" "$RUNNER_TEMP/harness"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -91,12 +99,12 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.route.outputs.matrix) }}
-    uses: <org>/ai-sdlc-harness/.github/workflows/run-role.yml@v1.19.0
+    uses: <org>/ai-sdlc-harness/.github/workflows/run-role.yml@v1.19.1
     with:
       role: ${{ matrix.role }}
       pbi: ${{ matrix.pbi }}
       task: ${{ matrix.task }}
       pr_number: ${{ matrix.pr_number }}
       harness_repo: <org>/ai-sdlc-harness
-      harness_ref: v1.19.0
+      harness_ref: v1.19.1
     secrets: inherit

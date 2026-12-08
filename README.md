@@ -202,7 +202,7 @@ off). Real cloud resources and secrets stay with a person: they are deployment r
 a re-run fails again, because it uses that commit's workflow. In the specs repo run
 `harness revalidate --file specs/_project/architecture.md`: it dispatches the specs workflow, which runs that commit's
 validators with the pinned harness and posts the status `harness/revalidate` on it. E3 reads that status first (G76).
-The specs workflow needs the `workflow_dispatch` input from `examples/specs-repo` (v1.19.0).
+The specs workflow needs the `workflow_dispatch` input and the `revalidate` job from `examples/specs-repo` (v1.19.1).
 
 **Pin a release.** A consumer workflow names the harness three ways: the reusable workflows (`@vX`), `harness_ref: vX`
 and a `git clone --branch vX`. Change one and CI runs other code than the workflow that calls it (G75). In the consumer

@@ -24,16 +24,27 @@ SPEC_BRANCH_RE = re.compile(r"spec/(?P<pbi>[\w.-]+)/(?P<role>[\w-]+)")
 FEATURE_BRANCH_RE = re.compile(r"feature/(?P<pbi>[\w.]+)-(?P<task>T-?\d+)")
 
 
-def owners_of_changes(cfg: dict, changed: list[str]) -> set[tuple[str, str]]:
-    """(pbi, role) for each changed spec file, from the roles' output patterns."""
+def owners_of_changes(cfg: dict, changed: list[str], repo: Path | None = None) -> set[tuple[str, str]]:
+    """(pbi, role) for each changed spec file, from the output patterns of the roles of that PBI's workflow.
+    G76: `specs/_project/adr/*.md` is also an output of the per-PBI `adr` step; under `_project` it belongs to the
+    project workflow (architecture), not to a role the project workflow does not have."""
     pairs: set[tuple[str, str]] = set()
+    per_pbi: dict[str, dict | None] = {}
     for f in changed:
         m = re.match(r"specs/([^/]+)/", f)
         if not m:
             continue
         pbi = m.group(1)
-        for role in hc.roles(cfg):
-            for out in hc.role_outputs(cfg, role):
+        if pbi not in per_pbi:
+            try:
+                per_pbi[pbi] = hc.for_pbi(cfg, pbi, repo=repo)
+            except hc.ConfigError:
+                per_pbi[pbi] = None
+        pcfg = per_pbi[pbi]
+        if pcfg is None:
+            continue
+        for role in hc.roles(pcfg):
+            for out in hc.role_outputs(pcfg, role):
                 if out.repo == "specs" and any(
                         fnmatch.fnmatch(f, hc.expand(p, pbi, "*")) for p in out.patterns()):
                     pairs.add((pbi, role))
