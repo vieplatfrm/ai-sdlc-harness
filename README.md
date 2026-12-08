@@ -198,6 +198,12 @@ others need: the environments of the architecture, the deploy command with a smo
 nothing and every other PBI depends on it. The validator `pbi_table` enforces this (`project.foundation_pbi: false` turns it
 off). Real cloud resources and secrets stay with a person: they are deployment requests that `deploy` answers `pending-person`.
 
+**Validate an old commit again.** E3 reads CI on the commit that last changed an input. If an older harness failed it,
+a re-run fails again, because it uses that commit's workflow. In the specs repo run
+`harness revalidate --file specs/_project/architecture.md`: it dispatches the specs workflow, which runs that commit's
+validators with the pinned harness and posts the status `harness/revalidate` on it. E3 reads that status first (G76).
+The specs workflow needs the `workflow_dispatch` input from `examples/specs-repo` (v1.19.0).
+
 **Pin a release.** A consumer workflow names the harness three ways: the reusable workflows (`@vX`), `harness_ref: vX`
 and a `git clone --branch vX`. Change one and CI runs other code than the workflow that calls it (G75). In the consumer
 repo run `harness pin v1.17.0`: it rewrites all of them, refuses a tag that does not exist in the harness repo

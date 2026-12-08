@@ -30,5 +30,7 @@ def run(ctx: GateContext) -> CheckResult:
             if ts and time.time() - ts > ctx.stuck_seconds():
                 stuck = True
     if bad:
-        return CheckResult(ID, NAME, FAIL, "; ".join(bad), stuck=stuck)
+        hint = (". If an older harness version made that failure, run `harness revalidate --file <input>` "
+                "(G76) to run the validators of that commit again")
+        return CheckResult(ID, NAME, FAIL, "; ".join(bad) + hint, stuck=stuck)
     return CheckResult(ID, NAME, PASS)

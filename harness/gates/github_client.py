@@ -16,6 +16,9 @@ API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 USER_AGENT = "sdlc-harness"
 
 
+REVALIDATE_CONTEXT = "harness/revalidate"
+
+
 class GitHubError(RuntimeError):
     def __init__(self, status: int, message: str):
         super().__init__(f"GitHub {status}: {message}")
@@ -91,6 +94,11 @@ class GitHub:
         status = self.get(f"/repos/{repo}/commits/{sha}/status") or {}
         check_runs = runs.get("check_runs") or []
         statuses = status.get("statuses") or []
+        # G76: `harness revalidate` ran the validators of this commit again with the pinned harness.
+        # Its status decides over check runs that an older harness version made.
+        for st in statuses:
+            if st.get("context") == REVALIDATE_CONTEXT:
+                return {"success": "success", "pending": "pending"}.get(st.get("state"), "failure")
         if not check_runs and not statuses:
             return "none"
         for cr in check_runs:
