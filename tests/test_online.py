@@ -43,7 +43,7 @@ def test_e3_needs_green_ci(specs_repo, merge_role, cfg):
     merge_role(specs_repo, "requirements")
     assert e3_validators_green.run(ctx(cfg, specs_repo, "requirements", FakeGitHub(ci="success"))).status == "PASS"
     res = e3_validators_green.run(ctx(cfg, specs_repo, "requirements", FakeGitHub(ci="failure")))
-    assert res.status == "FAIL" and "CI=failure" in res.detail
+    assert res.status == "FAIL" and "CI=failure" in res.detail and "harness revalidate" in res.detail
 
 
 def test_e7_task_dependencies(specs_repo, merge_role, cfg):

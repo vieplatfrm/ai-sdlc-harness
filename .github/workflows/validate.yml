@@ -24,6 +24,12 @@ on:
         description: owner/name of the specs repo (code PRs). Its config and specs are read from its default branch
         type: string
         default: ""
+      revalidate_sha:
+        description: >-
+          G76 (`harness revalidate`): validate this commit of the default branch again with this harness and post the
+          status harness/revalidate on it. The caller grants statuses: write. Empty: a normal PR or push run
+        type: string
+        default: ""
     secrets:
       HARNESS_APP_ID:
         required: true
@@ -68,6 +74,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ inputs.revalidate_sha }}
           persist-credentials: false
 
       - name: Check out the specs repo (code PRs; outside the workspace)
@@ -96,14 +103,31 @@ jobs:
         run: ${{ inputs.setup_command }}
 
       - name: Config check
+        if: inputs.revalidate_sha == ''
         run: python "$HARNESS_HOME/harness/gates/gate.py" config-check --repo "$SPECS_DIR" --code-repo "$GITHUB_WORKSPACE"
 
       - name: Validators
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           BEFORE: ${{ github.event.before }}
+          REVALIDATE_SHA: ${{ inputs.revalidate_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+          if [ -n "$REVALIDATE_SHA" ]; then
+            # G76: the commit's own validators, with this harness. The result is a status on that commit; this run
+            # passes either way, so it does not put a failure on the head of the default branch.
+            set +e
+            python "$HARNESS_HOME/harness/gates/gate.py" ci --kind "${{ inputs.kind }}" \
+              --repo "$SPECS_DIR" --code-repo "$GITHUB_WORKSPACE" --base "$REVALIDATE_SHA~1" --head HEAD \
+              --branch "${{ github.event.repository.default_branch }}" --event push
+            code=$?
+            set -e
+            state=success; [ "$code" -eq 0 ] || state=failure
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$REVALIDATE_SHA" -f state="$state" \
+              -f context=harness/revalidate -f description="validators again with harness ${{ inputs.harness_ref }}" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+            echo "harness/revalidate=$state on $REVALIDATE_SHA"
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
             python "$HARNESS_HOME/harness/gates/gate.py" ci --kind "${{ inputs.kind }}" \
               --repo "$SPECS_DIR" --code-repo "$GITHUB_WORKSPACE" --base "origin/$GITHUB_BASE_REF" --head HEAD --branch "$GITHUB_HEAD_REF" \

@@ -967,6 +967,39 @@ def cmd_init(args) -> int:
     return EXIT_OK
 
 
+def cmd_revalidate(args) -> int:
+    """G76: E3 reads CI on the commit that last changed an input. A failure made by an older harness stays there,
+    because a re-run uses that commit's workflow. This dispatches the specs workflow of the default branch with
+    `revalidate_sha`: it checks out that commit, runs its validators with the pinned harness and posts the
+    `harness/revalidate` status on it, which E3 reads before the old check runs."""
+    repo = Path(args.repo).resolve()
+    gitutil.git(repo, "fetch", "--quiet", "origin", check=False)
+    sha = gitutil.last_commit(repo, args.ref, args.file)
+    if not sha:
+        say(f"{args.file}: no commit on {args.ref} changes it")
+        return 2
+    cfg = hc.load_config(repo)
+    slug = (cfg.get("repos") or {}).get("specs")
+    if not slug or "<" in slug:
+        slug = gitutil.remote_slug(repo)
+    if not slug:
+        say("the specs repo slug is unknown: set repos.specs in harness-overrides.yaml")
+        return 2
+    argv = ["gh", "workflow", "run", "harness.yml", "-R", slug, "-f", f"revalidate_sha={sha}"]
+    say(f"{args.file}: last changed in {sha[:8]}")
+    if args.dry_run:
+        say(" ".join(argv))
+        return 0
+    proc = subprocess.run(argv, capture_output=True, text=True)
+    if proc.returncode != 0:
+        say((proc.stderr or proc.stdout).strip())
+        say("The specs workflow needs the `workflow_dispatch` input `revalidate_sha` (examples/specs-repo, v1.19.0).")
+        return 1
+    say(f"dispatched. When the run ends, {sha[:8]} has the status harness/revalidate: "
+        f"gh run list -R {slug} -w harness.yml -L 1")
+    return 0
+
+
 def cmd_pin(args) -> int:
     """G75: one version for every harness reference in .github/workflows/harness.yml."""
     from harness import pin
@@ -1110,6 +1143,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = step_args(sub.add_parser("finish", help="stamp, exit gate, commit, push, PR, status"), new=False)
     sp.add_argument("--no-pr", action="store_true")
     sp.set_defaults(fn=cmd_finish)
+
+    sp = sub.add_parser("revalidate", help="run the validators of the commit that last changed a spec file again "
+                                           "in CI, with the pinned harness (an older harness failed it)")
+    sp.add_argument("--file", required=True, help="the spec file, for example specs/_project/architecture.md")
+    sp.add_argument("--repo", default=".", help="the specs repo (default: .)")
+    sp.add_argument("--ref", default="origin/main", help="where to look for the last change (default: origin/main)")
+    sp.add_argument("--dry-run", action="store_true", help="print the gh command, do not run it")
+    sp.set_defaults(fn=cmd_revalidate)
 
     sp = sub.add_parser("pin", help="point every harness reference of this repo's workflow at one release")
     sp.add_argument("version", nargs="?", help="release tag, for example v1.17.0 (omit to only check)")
