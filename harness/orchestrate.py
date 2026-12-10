@@ -8,6 +8,7 @@ Output: `next` (steps to run now), `waiting` (steps in review: a person must mer
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import time
@@ -59,6 +60,41 @@ def rework(cfg: dict, pbi, read_spec) -> list[dict]:
     return out
 
 
+ROUND_RE = re.compile(r"^###\s+Round\s+(\d+)\s+\(demo\s+([0-9a-f]{7})\)\s*$", re.M)
+FINDING_RE = re.compile(r"^\|\s*(F-\d+)\s*\|(.*)\|\s*$", re.M)
+
+
+def digest(text: str) -> str:
+    """Seven hex digits that name one version of the demo report. The round heading in plan.md carries them."""
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:7]
+
+
+def open_findings(demo_text: str) -> list[dict]:
+    """Findings of demo.md whose Status is open: {id, kind, row}."""
+    out = []
+    for m in FINDING_RE.finditer(demo_text):
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", m.group(0).strip().strip("|"))]
+        if len(cells) >= 6 and cells[-1].lower() == "open":
+            out.append({"id": cells[0], "kind": cells[1].lower(), "row": " | ".join(cells)})
+    return out
+
+
+def rework_state(cfg: dict, plan_text: str | None, demo_text: str | None) -> dict | None:
+    """G77: where the rework of this PBI stands. None when the workflow has no `rework:` block or the demo is missing.
+    state: needed (a round is to be planned), added (plan.md has the round for this demo: wait for CI to mark the
+    downstream stale), exhausted (`max_rounds` rounds are used)."""
+    wf = hc.workflow(cfg)
+    rw = wf.get("rework")
+    if not rw or demo_text is None:
+        return None
+    token = digest(demo_text)
+    rounds = [(int(n), d) for n, d in ROUND_RE.findall(plan_text or "")]
+    state = "added" if any(d == token for _, d in rounds) else \
+        ("exhausted" if len(rounds) >= rw["max_rounds"] else "needed")
+    return {"step": rw["step"], "round": len(rounds) + 1, "token": token, "state": state,
+            "max_rounds": rw["max_rounds"], "findings": [f["id"] for f in open_findings(demo_text)]}
+
+
 def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd, read_spec=None) -> dict:
     wf = hc.workflow(cfg)
     in_review = [r for r in rows if progress.state_of(r)[0] == "in review"]
@@ -87,10 +123,30 @@ def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd, rea
     steps_done = all(progress.state_of(r)[0] == "done" for r in rows)
     todo = rework(cfg, pbi, read_spec) if (steps_done and read_spec) else []
     done = steps_done and not todo
+    blocked_out = [{"step": step_name(cfg, r), "why": progress.state_of(r)[1],
+                    "unknown": progress.state_of(r)[0] == "unknown",
+                    "transient": any(t in progress.state_of(r)[1] for t in TRANSIENT)} for r in blocked]
+    rw = None
+    if todo and read_spec and not nxt and not waiting:   # G77: the demo has open findings: plan a rework round
+        rw = rework_state(cfg, read_spec("plan.md"), read_spec(todo[0]["file"]))
+        if rw and rw["state"] == "needed":
+            row = next((r for r in rows if r["role"] == rw["step"]), None)
+            pr = ((row or {}).get("pr") or "").split()
+            if pr and pr[-1] == "open":   # the rework PR of the TL waits for a person
+                waiting.append({"step": step_name(cfg, row) + " (rework)", "pr": pr[0], "role": rw["step"],
+                                "task": None, "comments": False, "code": False,
+                                "what": "review and merge the PR", "detail": ""})
+            else:
+                nxt.append({"step": step_name(cfg, row or {"role": rw["step"]}) + " (rework round "
+                            f"{rw['round']})", "role": rw["step"], "task": None, "rework": True,
+                            "command": run_cmd(pbi, {"role": rw["step"], "task": None, "gate": "READY"})
+                            + " --rework"})
+        elif rw and rw["state"] == "added":   # merged: CI marks the steps downstream of plan.md stale
+            blocked_out.append({"step": "rework", "unknown": False, "transient": True,
+                                "why": f"round {rw['round'] - 1} is in plan.md; waiting for the downstream steps "
+                                       "to be marked stale"})
     return {"pbi": str(pbi), "workflow": wf["name"], "done": done, "rework": todo, "next": nxt, "waiting": waiting,
-            "blocked": [{"step": step_name(cfg, r), "why": progress.state_of(r)[1],
-                         "unknown": progress.state_of(r)[0] == "unknown",
-                         "transient": any(t in progress.state_of(r)[1] for t in TRANSIENT)} for r in blocked],
+            "blocked": blocked_out, "rework_round": rw,
             "drift": drift, "progress_file": "present" if record_text else "missing"}
 
 
@@ -99,8 +155,12 @@ def render(p: dict) -> str:
     if p["done"]:
         lines.append("All steps are done.")
     for r in p.get("rework", []):
-        lines.append(f"rework needed: {r['file']} has {r['field']} = {r['value']}, the PBI needs {r['wanted']}. "
-                     "Log the follow-up tasks (bugs and new requirements) in the specs, then run the steps again.")
+        rw = p.get("rework_round") or {}
+        tail = {"needed": f"The TL plans rework round {rw.get('round')} for {', '.join(rw.get('findings') or [])}.",
+                "added": "The round is in plan.md. The steps after plan.md are marked stale, then they run again.",
+                "exhausted": f"{rw.get('max_rounds')} rework rounds are used. A person decides."}.get(
+            rw.get("state"), "Log the follow-up tasks (bugs and new requirements) in the specs, then run the steps again.")
+        lines.append(f"rework needed: {r['file']} has {r['field']} = {r['value']}, the PBI needs {r['wanted']}. {tail}")
     if p["progress_file"] == "missing":
         lines.append(f"The progress file is missing. Run: harness init --pbi {p['pbi']}")
     for d in p["drift"]:
@@ -179,10 +239,16 @@ def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond
                 each(p)
             except Exception as exc:  # a side task never stops the work
                 out(f"warning: {exc}")
-        if p.get("rework") and not p["next"] and not p["waiting"]:
+        if p.get("rework") and not p["next"] and not p["waiting"] and \
+                not any(b.get("transient") for b in p["blocked"]):
             r = p["rework"][0]
+            rw = p.get("rework_round") or {}
+            why = (f"{rw['max_rounds']} rework rounds are used (G77). A person decides: add tasks or requirements "
+                   "by hand, or accept the findings" if rw.get("state") == "exhausted" else
+                   "The demo found bugs or missing requirements, and this workflow has no `rework:` step. "
+                   "Add the follow-up tasks")
             out(f"stop: every step is merged, but {r['file']} has {r['field']} = {r['value']} (need {r['wanted']}). "
-                "The demo found bugs or missing requirements. Add the follow-up tasks, then run this command again.")
+                f"{why}, then run this command again.")
             return {"stop": "rework", "code": 1}
         if p["done"]:
             out(f"PBI {p['pbi']}: all steps are done.")
