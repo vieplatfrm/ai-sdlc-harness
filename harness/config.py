@@ -382,6 +382,14 @@ def workflow_name(cfg: dict) -> str:
     return str(cfg.get("workflow") or "sdlc")
 
 
+def rework_of(wf: dict) -> dict | None:
+    """`rework: {step, max_rounds}` of a workflow (G77): when `done_when` fails, `step` runs again in rework mode."""
+    rw = wf.get("rework")
+    if not isinstance(rw, dict):
+        return None
+    return {"step": str(rw.get("step") or ""), "max_rounds": int(rw.get("max_rounds", 2))}
+
+
 def workflow(cfg: dict, name: str | None = None) -> dict:
     """The declared workflow: {name, description, max_parallel, steps: [{id, role, needs}]}."""
     name = name or workflow_name(cfg)
@@ -392,7 +400,8 @@ def workflow(cfg: dict, name: str | None = None) -> dict:
               "needs": [str(n) for n in (s.get("needs") or [])]} for s in wf.get("steps") or []]
     return {"name": name, "description": wf.get("description", ""),
             "max_parallel": int(wf.get("max_parallel", 1)), "steps": steps,
-            "done_when": [r for r in wf.get("done_when") or [] if isinstance(r, dict)]}
+            "done_when": [r for r in wf.get("done_when") or [] if isinstance(r, dict)],
+            "rework": rework_of(wf)}
 
 
 def check_workflow(cfg: dict) -> list[str]:
@@ -445,6 +454,16 @@ def check_workflow(cfg: dict) -> list[str]:
                 errors.append(f"{where}: needs `file`, `field` and `equals`")
             elif rule["file"] not in written:
                 errors.append(f"{where}: no step writes '{rule['file']}'")
+        rw = wf.get("rework")
+        if rw is not None:
+            step_ids = [str(st.get("id") or st.get("role")) for st in wf.get("steps") or []]
+            if not isinstance(rw, dict) or str(rw.get("step")) not in step_ids:
+                errors.append(f"workflows.{name}.rework: `step` must name a step of the workflow ({', '.join(step_ids)})")
+            elif not isinstance(rw.get("max_rounds", 2), int) or isinstance(rw.get("max_rounds"), bool) \
+                    or rw.get("max_rounds", 2) < 1:
+                errors.append(f"workflows.{name}.rework.max_rounds: must be an integer, 1 or more")
+            if not (wf.get("done_when") or []):
+                errors.append(f"workflows.{name}.rework: needs `done_when`: it is the rule that starts a round")
         ids: list[str] = []
         for st in wf.get("steps") or []:
             sid = str(st.get("id") or "")

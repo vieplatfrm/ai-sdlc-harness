@@ -13,6 +13,7 @@ import base64
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ class Step:
     specs_dir: Path
     code_dir: Path | None
     audit_dir: Path | None
+    rework: bool = False      # a rework round (G77)
 
     @property
     def work_dir(self) -> Path:
@@ -311,7 +313,28 @@ def review_stop(work_dir: Path) -> str | None:
 
 # ---------------------------------------------------------------- prompt
 
-def prompt(role: str, pbi: str, task: str | None, work_dir: Path) -> str:
+def rework_prompt(pbi: str, work_dir: Path) -> str:
+    """G77: what the TL does in a rework round. The harness gives the round number and the digits of the demo, and
+    checks the heading in plan.md at the end (rework_problems)."""
+    from harness import orchestrate
+    demo = (Path(work_dir) / hc.spec_path(pbi, "demo.md"))
+    plan_p = Path(work_dir) / hc.spec_path(pbi, "plan.md")
+    if not demo.is_file() or not plan_p.is_file():
+        return "This is a rework round, but demo.md or plan.md is missing: write nothing and say so."
+    text = demo.read_text(encoding="utf-8")
+    n = len(orchestrate.ROUND_RE.findall(plan_p.read_text(encoding="utf-8"))) + 1
+    ids = ", ".join(f["id"] for f in orchestrate.open_findings(text)) or "none"
+    return (f"This is rework round {n}: the demo of PBI #{pbi} has open findings ({ids}). Read "
+            f"{hc.spec_path(pbi, 'demo.md')}, {hc.spec_path(pbi, 'deployment.md')} and "
+            f"{hc.spec_path(pbi, 'quality-report.md')}. Change plan.md only: add the section '## Rework' (it may "
+            f"exist) with the block '### Round {n} (demo {orchestrate.digest(text)})'. Under it answer each open "
+            "finding: the tasks that fix it (new rows T-nn in '## Tasks', numbered after the last task, with the REQ "
+            "it breaks, a regression test and the files), or why there is no task (a finding of kind requirement is "
+            "not planned here: write 'needs a person'). Update '## Order'. Do not change a task that exists. "
+            "Do not touch the other files.")
+
+
+def prompt(role: str, pbi: str, task: str | None, work_dir: Path, rework: bool = False) -> str:
     t = f" task {task}" if task else ""
     of = "the project (read the project issue with the pbi skill)" if pbi == hc.PROJECT else f"PBI #{pbi}"
     lines = [
@@ -326,6 +349,8 @@ def prompt(role: str, pbi: str, task: str | None, work_dir: Path) -> str:
             f"Write one reply per item to {review.REPLIES_FILE}. Update .harness/pr-description.md "
             "only if the PR changes. Run the self-check skill before you finish.",
         ]
+    if rework:
+        lines.append(rework_prompt(pbi, work_dir))
     open_h = handoffs.open_for(Path(work_dir), pbi, role)
     if open_h:  # G41: requests an earlier role passed to this one
         lines.append(f"Earlier roles passed {len(open_h)} request(s) to you in {handoffs.path(pbi)}: "
@@ -335,6 +360,37 @@ def prompt(role: str, pbi: str, task: str | None, work_dir: Path) -> str:
 
 
 # ---------------------------------------------------------------- finish
+
+def rework_problems(step: Step, wd: Path) -> list[str]:
+    """G77: the rework round is in plan.md under the heading the harness gave, answers each open finding, and
+    leaves the tasks that exist as they are."""
+    from harness import orchestrate
+    demo = wd / hc.spec_path(step.pbi, "demo.md")
+    plan_p = wd / hc.spec_path(step.pbi, "plan.md")
+    if not demo.is_file() or not plan_p.is_file():
+        return ["rework: demo.md or plan.md is missing"]
+    text = demo.read_text(encoding="utf-8")
+    new = plan_p.read_text(encoding="utf-8")
+    token = orchestrate.digest(text)
+    m = next((x for x in orchestrate.ROUND_RE.finditer(new) if x.group(2) == token), None)
+    if not m:
+        return [f"rework: plan.md has no '### Round N (demo {token})' heading under '## Rework'"]
+    tail = new[m.end():]
+    nxt = re.search(r"^#{2,3} ", tail, re.M)
+    block = tail[:nxt.start()] if nxt else tail
+    problems = [f"rework: round {m.group(1)} does not answer the open finding {f['id']}"
+                for f in orchestrate.open_findings(text) if f["id"] not in block]
+    base = f"origin/{step.cfg.get('repos', {}).get('specs_default_branch', 'main')}"
+    old = gitutil.show(wd, base, hc.spec_path(step.pbi, "plan.md")) or ""
+    row = re.compile(r"^\|\s*(T-\d+)\s*\|(.*)$", re.M)
+    kept = {k: v.strip() for k, v in row.findall(new)}
+    for k, v in row.findall(old):
+        if k not in kept:
+            problems.append(f"rework: task {k} was removed. A round only adds tasks")
+        elif kept[k] != v.strip():
+            problems.append(f"rework: task {k} was changed. A round only adds tasks")
+    return problems
+
 
 def record_cost(step: Step) -> dict | None:
     if not step.audit_dir:
@@ -534,6 +590,8 @@ def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = 
     if rv:
         problems += review.check_replies(step.cfg, rv, review.read_replies(wd),
                                          review.outputs_changed(wd, rv.get("head_sha", "")), role=step.role)
+    if step.rework:
+        problems += rework_problems(step, wd)
     open_h = [] if code_role else handoffs.open_for(wd, step.pbi, step.role)
     answers = handoffs.read_answers(wd)
     problems += handoffs.check_answers(step.cfg, open_h, answers)

@@ -228,8 +228,14 @@ The `implement` step hands deployment needs to it: each dev note has a **Deploym
 deployed app and writes `specs/<pbi>/demo.md`: a result for each REQ, and findings `F-nn` typed `bug` (names the REQ it
 breaks) or `requirement` (REQ column `new`). Its front matter has `open_findings`. The workflow rule `done_when`
 (`file: demo.md`, `field: open_findings`, `equals: 0`) keeps the PBI open while a finding is open: `harness plan` says
-"rework needed", the watch loop stops, and the issue is not completed. Release 1 stops there: a person adds the
-follow-up tasks. Release 2 will turn the findings into rework rounds (new requirements and tasks, a new deploy and demo).
+"rework needed" and the issue is not completed. **Rework rounds (G77).** A workflow with a `rework:` block
+(`step: plan`, `max_rounds: 2`) does not stop there: the watch loop runs `harness run --role plan --pbi N --rework`.
+The TL adds a block `### Round N (demo <7 digits>)` under `## Rework` in `plan.md`, answers each open finding `F-nn`
+with new tasks `T-nn` in `## Tasks` (bugs) or "needs a person" (a finding of kind `requirement`), and changes no task
+that exists. The harness gives the heading, and the exit gate checks it. When that PR merges, CI marks the steps
+after `plan.md` stale, and the usual chain runs again: ADRs, test spec, the new tasks, quality, deploy, demo. The demo
+report decides again. The digits come from the demo report, so a round is planned once for each demo. After
+`max_rounds` rounds, or for a finding of kind `requirement`, the loop stops and a person decides.
 
 **Workflow and orchestrator.** The workflow is declared in `harness.yaml`: `workflow: sdlc` names it and
 `workflows.sdlc.steps` lists the steps (`id`, `role`, `needs`). A step starts after the steps it `needs` are merged,

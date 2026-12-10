@@ -13,6 +13,9 @@ section_lines:
   Definition of Done: 12
   Risks: 15
   Open questions: 60
+  Rework: 60
+optional_sections:
+  - Rework
 no_na:
   - Summary
   - Design
@@ -82,3 +85,6 @@ One task gives one PR. Each task lists the REQ tags it covers.
 
 ## Open questions
 {{Write "None", or questions in the section 4.2 format.}}
+
+## Rework
+{{Only after a demo with open findings. One `### Round N (demo <7 digits>)` block for each round. Under it: each open finding F-nn and the tasks T-nn that fix it, or why there is none. Delete this section if there is no round.}}

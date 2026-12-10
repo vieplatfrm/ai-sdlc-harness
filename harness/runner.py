@@ -87,6 +87,7 @@ class RunContext:
     work_dir: str | None = None        # worktree: ~/.harness/work/<run_id> (specs_dir, code_dir are in it)
     return_branch: str | None = None   # in-place: the branch to switch the clone back to
     workflow: str | None = None        # the workflow of this PBI, chosen when the run starts (G74)
+    rework: bool = False               # the rework round of the workflow's `rework:` step (G77)
 
     def save(self) -> None:
         Path(self.audit_dir).mkdir(parents=True, exist_ok=True)
@@ -104,7 +105,7 @@ class RunContext:
         return rs.Step(cfg=cfg or self.cfg(), role=self.role, pbi=self.pbi, task=self.task,
                        pr_number=self.pr_number, specs_dir=Path(self.specs_dir),
                        code_dir=Path(self.code_dir) if self.code_dir else None,
-                       audit_dir=Path(self.audit_dir))
+                       audit_dir=Path(self.audit_dir), rework=self.rework)
 
     def mark(self, stage: str, **result) -> None:
         self.stages[stage] = {"at": alog.now(), **result}
@@ -187,6 +188,12 @@ def new_context(args) -> RunContext:
     rcfg = hc.role_cfg(cfg, role)  # unknown role: ConfigError
     if rcfg.get("per") == "task" and not args.task:
         raise UsageError(f"the {role} role runs per task: give --task (for example --task T-01)")
+    rework = bool(getattr(args, "rework", False))
+    if rework:
+        rw = hc.workflow(cfg).get("rework")
+        if not rw or rw["step"] != role:
+            raise UsageError(f"--rework: the workflow '{hc.workflow_name(cfg)}' runs a rework round in its "
+                             f"`rework:` step ({(rw or {}).get('step') or 'none declared'}), not in '{role}'")
     code_dir = find_code_dir(cfg, specs_dir, getattr(args, "code_dir", None))
     if hc.is_code_role(cfg, role) and not code_dir and not in_ci():  # CI checks out the code repo in the run job
         raise UsageError(f"the {role} role needs the code repo: give --code-dir")
@@ -206,7 +213,7 @@ def new_context(args) -> RunContext:
                      run_id=run_id, audit_dir=str(audit_dir.resolve()), model=rs.model_for(cfg, role),
                      offline=bool(getattr(args, "offline", False)),
                      specs_clone=str(specs_dir), code_clone=str(code_dir) if code_dir else None,
-                     workflow=hc.workflow_name(cfg))
+                     workflow=hc.workflow_name(cfg), rework=rework)
     alog.init_run(audit_dir, run_id=run_id, role=role, pbi_id=ctx.pbi, task=ctx.task,
                   source="ci" if in_ci() else "local", harness_version=cfg.get("harness_version"),
                   template_version=cfg.get("template_version"), model=ctx.model,
@@ -504,7 +511,7 @@ def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
         ctx.mark("agent", skipped=stop)
         say(f"agent: skipped ({stop})")
         return 0
-    text = rs.prompt(ctx.role, ctx.pbi, ctx.task, work)
+    text = rs.prompt(ctx.role, ctx.pbi, ctx.task, work, rework=ctx.rework)
     agent = hc.role_cfg(cfg, ctx.role).get("agent") or f"sdlc-harness:{ctx.role}"
     base = [claude_bin(), "--plugin-dir", str(HARNESS_HOME), "--agent", agent,
             "--model", ctx.model, *ISOLATION_ARGS]
@@ -804,7 +811,7 @@ def _step_argv(kind: str, item: dict, specs_dir: Path) -> list[str]:
         return base + ["respond", "--repo", str(specs_dir), "--pr", item["pr"].lstrip("#")] + \
             (["--code"] if item.get("code") else [])
     return base + ["run", "--repo", str(specs_dir), "--role", item["role"], "--pbi", item["pbi"]] + \
-        (["--task", item["task"]] if item.get("task") else [])
+        (["--task", item["task"]] if item.get("task") else []) + (["--rework"] if item.get("rework") else [])
 
 
 def cmd_orchestrate(args) -> int:
@@ -1108,6 +1115,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--task")
         sp.add_argument("--run-id")
         if new:
+            sp.add_argument("--rework", action="store_true",
+                            help="a rework round: the step of the workflow's `rework:` block plans follow-up "
+                                 "tasks for the open findings of the demo (G77)")
             sp.add_argument("--pr-number", help="review run: answer the open comments on this PR")
             sp.add_argument("--code-dir", help="code repo folder (default: ../<code repo name>)")
             sp.add_argument("--offline", action="store_true",

@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.19.1
+harness_version: 1.20.0
 template_version: 1.1.0
 
 pbi:
@@ -91,6 +91,9 @@ workflows:
       - file: demo.md
         field: open_findings         # front matter field of the merged file
         equals: 0                    # open findings need rework: bugs and missing requirements
+    rework:                          # G77: while done_when fails, `step` runs again (harness run --rework) and plans follow-up tasks
+      step: plan                     # the TL adds a round to plan.md: tasks T-nn for the open findings of the demo
+      max_rounds: 2                  # after this many rounds a person decides
     steps:
       - id: requirements
         role: ba
@@ -294,6 +297,9 @@ workflows:
       - file: demo.md
         field: open_findings
         equals: 0
+    rework:
+      step: plan
+      max_rounds: 2
     steps:
       - id: requirements
         role: tl-requirements
@@ -559,7 +565,7 @@ budgets:                             # P5. Over budget: see D24
     project-architecture: 250
     adr-log: 60
     requirements-technical: 200
-    plan: 240
+    plan: 320
     test-spec: 200
     quality-report: 120
 
