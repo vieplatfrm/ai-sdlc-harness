@@ -799,6 +799,23 @@ def cmd_respond(args) -> int:
     return cmd_run(args)
 
 
+def cmd_merge(args) -> int:
+    """autopilot: merge the PR of a harness role when its checks are green (G80). Exit 0: merged."""
+    from harness.ci.steps import lookup_pr
+    apply_gate_flags(args)
+    specs_dir = _specs_dir(args)
+    cfg = hc.load_config(specs_dir)
+    repos = cfg.get("repos") or {}
+    repo = repos.get("code") if args.code else repos.get("specs")
+    pr = lookup_pr(repo, args.pr)
+    owner = hc.role_for_branch(cfg, (pr.get("head") or {}).get("ref", ""))
+    if not owner or pr.get("state") != "open":
+        return EXIT_STOP
+    merged, why = rs.merge_now(cfg, owner["role"], rs.adapter(cfg), repo, args.pr)
+    say(f"PR #{args.pr} merged (autopilot)" if merged else f"PR #{args.pr} not merged: {why}")
+    return EXIT_OK if merged else EXIT_STOP
+
+
 def orchestrator_argv(pbi: str) -> list[str]:
     """`claude` with the harness plugin loaded from this checkout, so the agent is found without an install
     and its version is the version of the harness that runs (G61)."""
@@ -809,6 +826,9 @@ def orchestrator_argv(pbi: str) -> list[str]:
 def _step_argv(kind: str, item: dict, specs_dir: Path) -> list[str]:
     """The command of one watcher action: a role run or a reply to review comments."""
     base = [sys.executable, "-m", "harness.runner"]
+    if kind == "merge":
+        return base + ["merge", "--repo", str(specs_dir), "--pr", item["pr"].lstrip("#")] + \
+            (["--code"] if item.get("code") else [])
     if kind == "respond":
         return base + ["respond", "--repo", str(specs_dir), "--pr", item["pr"].lstrip("#")] + \
             (["--code"] if item.get("code") else [])
@@ -829,7 +849,9 @@ def apply_gate_flags(args) -> None:
 def gate_args(sp) -> None:
     sp.add_argument("--human-merge", choices=hc.HUMAN_MERGE_OPTIONS, metavar="MODE",
                     help="HITL merge gate for this run: every-step (a person merges every PR) or "
-                         "no-open-questions (GitHub auto-merge when a PR has no open question). "
+                         "no-open-questions (GitHub auto-merge when a PR has no open question), or "
+                         "autopilot (merge every PR when its checks are green; the agent's defaults answer open "
+                         "questions, so no person is needed until the workflow is done). "
                          "Beats review.human_merge (G79)")
     sp.add_argument("--hold", metavar="ROLE,...",
                     help="roles whose PR keeps a human merge even with --human-merge no-open-questions")
@@ -909,6 +931,7 @@ def cmd_orchestrate(args) -> int:
             say(f"orchestrating PBI {pbi} (workflow {cfg.get('workflow')}). Runs each step, waits for your merge, "
                 f"answers review comments: {respond}. Ctrl-C stops.")
             result = orchestrate.watch(get_plan, run, out=say, poll=poll, respond=respond, once=args.once,
+                                       merge=rs.merge_policy(cfg, "") == "autopilot",
                                        unknown_retries=oc["unknown_retries"], init=init, each=each,
                                        complete=lambda: rs.complete_pbi(cfg, pbi))
     except orchestrate.Busy as exc:
@@ -1206,6 +1229,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--run-id")
     sp.add_argument("--all", action="store_true", help="also runs that did not finish")
     sp.set_defaults(fn=cmd_clean)
+
+    sp = sub.add_parser("merge", help="autopilot: merge the PR of a harness role when its checks are green")
+    sp.add_argument("--pr", required=True)
+    sp.add_argument("--code", action="store_true")
+    sp.add_argument("--repo", default=".")
+    gate_args(sp)
+    sp.set_defaults(fn=cmd_merge)
 
     sp = sub.add_parser("orchestrate", help="run the workflow of a PBI until a person is needed (watch loop)")
     sp.add_argument("--repo", default=".")
