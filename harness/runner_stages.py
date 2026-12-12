@@ -577,7 +577,8 @@ def merge_now(cfg: dict, role: str, a, repo: str, pr) -> tuple[bool, str]:
     if merge_policy(cfg, role) != "autopilot":
         return False, "not autopilot"
     try:
-        return True, a.merge_pr(repo, pr, (cfg.get("review") or {}).get("merge_method", "squash"))
+        return True, a.merge_pr(repo, pr, (cfg.get("review") or {}).get("merge_method", "squash"),
+                                require_green=bool(os.environ.get("HARNESS_REQUIRE_GREEN")))
     except Exception as exc:
         return False, alog.redact(str(exc))[:200]
 

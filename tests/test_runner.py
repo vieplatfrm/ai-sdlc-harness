@@ -833,10 +833,27 @@ def test_autopilot_ignores_open_questions_and_merges_with_the_default(env, monke
 
 def test_merge_now_needs_autopilot_and_reports_a_failure(monkeypatch):
     class A:
-        def merge_pr(self, repo, pr, method):
+        def merge_pr(self, repo, pr, method, require_green=False):
             raise RuntimeError("CI=pending")
     assert rs.merge_now({}, "plan", A(), "o/r", "5") == (False, "not autopilot")
     monkeypatch.setenv("HARNESS_HUMAN_MERGE", "autopilot")
     assert rs.merge_now({}, "plan", A(), "o/r", "5") == (False, "CI=pending")
     monkeypatch.setenv("HARNESS_HOLD", "plan")
     assert rs.merge_now({}, "plan", A(), "o/r", "5") == (False, "not autopilot")
+
+
+def test_autopilot_merges_a_red_pr_and_require_green_does_not(monkeypatch):
+    seen = []
+
+    class A:
+        def merge_pr(self, repo, pr, method, require_green=False):
+            seen.append(require_green)
+            if require_green:
+                raise RuntimeError("CI=failure")
+            return "merged (CI=failure, forced)"
+    monkeypatch.setenv("HARNESS_HUMAN_MERGE", "autopilot")
+    monkeypatch.delenv("HARNESS_REQUIRE_GREEN", raising=False)
+    assert rs.merge_now({}, "adr", A(), "o/r", "5") == (True, "merged (CI=failure, forced)")
+    monkeypatch.setenv("HARNESS_REQUIRE_GREEN", "1")
+    assert rs.merge_now({}, "adr", A(), "o/r", "5") == (False, "CI=failure")
+    assert seen == [False, True]

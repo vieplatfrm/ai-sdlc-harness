@@ -841,6 +841,8 @@ def apply_gate_flags(args) -> None:
     mode = getattr(args, "human_merge", None)
     if mode:
         os.environ["HARNESS_HUMAN_MERGE"] = mode
+    if getattr(args, "require_green", False):
+        os.environ["HARNESS_REQUIRE_GREEN"] = "1"
     hold = getattr(args, "hold", None)
     if hold:
         os.environ["HARNESS_HOLD"] = hold
@@ -850,9 +852,12 @@ def gate_args(sp) -> None:
     sp.add_argument("--human-merge", choices=hc.HUMAN_MERGE_OPTIONS, metavar="MODE",
                     help="HITL merge gate for this run: every-step (a person merges every PR) or "
                          "no-open-questions (GitHub auto-merge when a PR has no open question), or "
-                         "autopilot (merge every PR when its checks are green; the agent's defaults answer open "
+                         "autopilot (merge every PR, whatever its checks say; the agent's defaults answer open "
                          "questions, so no person is needed until the workflow is done). "
                          "Beats review.human_merge (G79)")
+    sp.add_argument("--require-green", action="store_true",
+                    help="autopilot: merge only when every check on the PR is green (default: merge anyway, "
+                         "also when a check is red, pending or cannot run)")
     sp.add_argument("--hold", metavar="ROLE,...",
                     help="roles whose PR keeps a human merge even with --human-merge no-open-questions")
 
