@@ -269,6 +269,13 @@ agent's `(default)` does not count). GitHub merges when the required checks pass
 auto-merge" and required checks. `review.merge_method` is `squash` (default), `merge` or `rebase`. A review run
 turns auto-merge off again if a question is open. If GitHub refuses, the run still passes and says so.
 
+**HITL gates by flag (G79).** The merge gate is also a flag, so a run can change it without a config PR:
+`harness orchestrate --pbi N --human-merge no-open-questions --hold plan,adr` turns on auto-merge for every
+step except the roles named in `--hold`, which keep a person. `--human-merge every-step` goes back to a person on
+every PR. The flags beat `review.human_merge`; `review.hold: [role, ...]` in `harness-overrides.yaml` is the
+same hold list as a setting. `run`, `respond` and `finish` take the same flags, and the orchestrator's runs inherit
+them. Open questions still stop auto-merge, and deploy requests that need a person stay `pending-person`.
+
 **Agents only on your machine (`runner.agent_runs: local`).** By default CI starts the role agents
 (`ci`) and pays for the LLM API. Set `runner.agent_runs: local` in `harness-overrides.yaml` to stop that. CI
 still runs the validators, routes each event and marks stale specs, but it starts no agent. The CI run

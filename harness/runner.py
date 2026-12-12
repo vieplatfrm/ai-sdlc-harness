@@ -757,6 +757,7 @@ def cmd_next(args) -> int:
 # ---------------------------------------------------------------- commands
 
 def cmd_run(args) -> int:
+    apply_gate_flags(args)
     ctx = new_context(args)
     say(f"run {ctx.run_id}: role={ctx.role} pbi={ctx.pbi}" + (f" task={ctx.task}" if ctx.task else "") + "\n")
     try:
@@ -777,6 +778,7 @@ def cmd_run(args) -> int:
 def cmd_respond(args) -> int:
     """Answer the reviewers of a harness PR: role, PBI and task come from its branch."""
     from harness.ci.steps import lookup_pr
+    apply_gate_flags(args)
     specs_dir = _specs_dir(args)
     cfg = hc.load_config(specs_dir)
     repos = cfg.get("repos") or {}
@@ -814,9 +816,29 @@ def _step_argv(kind: str, item: dict, specs_dir: Path) -> list[str]:
         (["--task", item["task"]] if item.get("task") else []) + (["--rework"] if item.get("rework") else [])
 
 
+def apply_gate_flags(args) -> None:
+    """--human-merge / --hold set the HITL gates for this process and the runs it starts (G79)."""
+    mode = getattr(args, "human_merge", None)
+    if mode:
+        os.environ["HARNESS_HUMAN_MERGE"] = mode
+    hold = getattr(args, "hold", None)
+    if hold:
+        os.environ["HARNESS_HOLD"] = hold
+
+
+def gate_args(sp) -> None:
+    sp.add_argument("--human-merge", choices=hc.HUMAN_MERGE_OPTIONS, metavar="MODE",
+                    help="HITL merge gate for this run: every-step (a person merges every PR) or "
+                         "no-open-questions (GitHub auto-merge when a PR has no open question). "
+                         "Beats review.human_merge (G79)")
+    sp.add_argument("--hold", metavar="ROLE,...",
+                    help="roles whose PR keeps a human merge even with --human-merge no-open-questions")
+
+
 def cmd_orchestrate(args) -> int:
     """Run the workflow of a PBI: a loop in code that runs each step, waits while a person reviews and merges,
     and goes on by itself (G62). `--chat` opens the orchestrator agent in Claude instead."""
+    apply_gate_flags(args)
     specs_dir = _specs_dir(args)
     cfg = hc.load_config(specs_dir)
     errors = hc.check_config(cfg)
@@ -1097,6 +1119,7 @@ def cmd_agent(args) -> int:
 
 
 def cmd_finish(args) -> int:
+    apply_gate_flags(args)
     ctx = load_context(args)
     _require(ctx, "gate", "prepare")
     result = stage_finish(ctx, open_pr=not args.no_pr)
@@ -1127,6 +1150,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = step_args(sub.add_parser("run", help="gate → prepare → agent → finish"), new=True)
     sp.add_argument("--interactive", action="store_true", help="open a Claude session instead of headless")
     sp.add_argument("--no-pr", action="store_true", help="stop after the local commit")
+    gate_args(sp)
     sp.set_defaults(fn=cmd_run)
 
     sp = sub.add_parser("respond", help="the role agent answers the open review comments on its PR")
@@ -1137,6 +1161,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--run-id")
     sp.add_argument("--interactive", action="store_true")
     sp.add_argument("--no-pr", action="store_true", help="commit only: no push, no replies posted")
+    gate_args(sp)
     sp.set_defaults(fn=cmd_respond)
 
     sp = step_args(sub.add_parser("gate", help="entry gate E1-E8 (starts a run)"), new=True)
@@ -1152,6 +1177,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = step_args(sub.add_parser("finish", help="stamp, exit gate, commit, push, PR, status"), new=False)
     sp.add_argument("--no-pr", action="store_true")
+    gate_args(sp)
     sp.set_defaults(fn=cmd_finish)
 
     sp = sub.add_parser("revalidate", help="run the validators of the commit that last changed a spec file again "
@@ -1190,6 +1216,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--once", action="store_true", help="do one action, then stop")
     sp.add_argument("--no-respond", action="store_true", help="do not answer review comments")
     sp.add_argument("--dry-run", action="store_true", help="print what would run (or the Claude command with --chat)")
+    gate_args(sp)
     sp.set_defaults(fn=cmd_orchestrate)
 
     sp = sub.add_parser("project", help="the project workflow: start it from a mission")
