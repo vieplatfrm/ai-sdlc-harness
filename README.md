@@ -274,7 +274,16 @@ turns auto-merge off again if a question is open. If GitHub refuses, the run sti
 step except the roles named in `--hold`, which keep a person. `--human-merge every-step` goes back to a person on
 every PR. The flags beat `review.human_merge`; `review.hold: [role, ...]` in `harness-overrides.yaml` is the
 same hold list as a setting. `run`, `respond` and `finish` take the same flags, and the orchestrator's runs inherit
-them. Open questions still stop auto-merge, and deploy requests that need a person stay `pending-person`.
+them. Open questions still stop auto-merge in `no-open-questions`, and deploy requests that need a person stay
+`pending-person`.
+
+**Autopilot (`--human-merge autopilot`, G80).** No person merges and no person answers: the agent's default answers
+each open question (the PR description still lists them, and the audit log records `auto_merge_defaults`), the
+harness turns on GitHub auto-merge, and when GitHub cannot (no required checks, or auto-merge is off in the repo)
+the watch loop merges each waiting PR with `harness merge --pr N` as soon as every check on its head is green.
+A red or pending check never merges. The loop then runs until the workflow is done, a run needs a person, or a
+step is blocked. `--hold ROLE,...` keeps a person on the roles you name, for example `--hold plan,adr`.
+Every merge is a commit on `main` and the audit log keeps the defaults, so review them after the run.
 
 **Agents only on your machine (`runner.agent_runs: local`).** By default CI starts the role agents
 (`ci`) and pays for the LLM API. Set `runner.agent_runs: local` in `harness-overrides.yaml` to stop that. CI

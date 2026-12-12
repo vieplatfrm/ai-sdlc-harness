@@ -46,7 +46,7 @@ def _read_yaml(path: Path) -> dict:
 
 
 DOTENV = ".env"
-HUMAN_MERGE_OPTIONS = ("every-step", "no-open-questions")
+HUMAN_MERGE_OPTIONS = ("every-step", "no-open-questions", "autopilot")
 MERGE_METHODS = ("squash", "merge", "rebase")
 WORKSPACE_OPTIONS = ("worktree", "in-place")   # instructions.workspace; the first one is the default
 AGENT_RUNS_OPTIONS = ("ci", "local")           # runner.agent_runs; the first one is the default
