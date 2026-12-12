@@ -251,6 +251,17 @@ class GitHubAdapter(PbiAdapter):
                         "{ clientMutationId } }", {"id": node})
         return "disabled"
 
+    def merge_pr(self, repo: str, pr, method: str = "squash") -> str:
+        """Merge a PR now, only when every check on its head is green (autopilot, G80)."""
+        sha = ((self.gh.get(f"/repos/{repo}/pulls/{int(pr)}") or {}).get("head") or {}).get("sha")
+        if not sha:
+            raise KeyError(f"PR {pr} not found in {repo}")
+        state = self.gh.commit_ci_state(repo, sha)
+        if state not in ("success", "none"):
+            raise RuntimeError(f"CI={state}")
+        self.gh.request("PUT", f"/repos/{repo}/pulls/{int(pr)}/merge", {"merge_method": method, "sha": sha})
+        return "merged"
+
     # ------------------------------------------------------------ project helpers
     def _load_project(self):
         if self._project is None:

@@ -1,6 +1,6 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.21.0
+harness_version: 1.22.0
 template_version: 1.1.0
 
 pbi:
@@ -56,6 +56,8 @@ review:                              # PR discussion: the role agent answers the
   discussion: true                   # false: only "changes requested" starts a review run
   max_agent_rounds: 5                # replies by the agent per PR; then needs-human
   human_merge: every-step            # every-step: a person merges every PR
+                                     # autopilot: no person: the harness merges every PR when its checks are
+                                     # green and the agent's default answers its open questions (G80)
                                      # no-open-questions: the harness turns on GitHub auto-merge for a PR
                                      # with no open question; GitHub merges it when the required checks pass
   hold: []                           # roles whose PR always keeps a person, e.g. [plan, adr] (G79)
