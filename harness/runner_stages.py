@@ -524,12 +524,23 @@ def open_questions(step: Step, wd: Path) -> list[str]:
     return found
 
 
+def merge_policy(cfg: dict, role: str) -> str:
+    """The HITL merge gate of a role's PR (G79). The flag `--human-merge` (env HARNESS_HUMAN_MERGE) beats
+    review.human_merge; a role named in `--hold` (env HARNESS_HOLD) or review.hold always keeps a person."""
+    rv = cfg.get("review") or {}
+    held = {x.strip() for x in (os.environ.get("HARNESS_HOLD") or "").split(",") if x.strip()}
+    held |= set(rv.get("hold") or [])
+    if role in held:
+        return "every-step"
+    return os.environ.get("HARNESS_HUMAN_MERGE") or rv.get("human_merge", "every-step")
+
+
 def auto_merge(step: Step, a, url: str, wd: Path) -> dict | None:
     """review.human_merge: no-open-questions. Turn GitHub auto-merge on for a PR with no open
     question, and off again when one appears. GitHub merges when the required checks pass.
     A failure here never fails the run: a person can still merge. None: the policy is off."""
     rv = step.cfg.get("review") or {}
-    if rv.get("human_merge", "every-step") != "no-open-questions":
+    if merge_policy(step.cfg, step.role) != "no-open-questions":
         return None
     repo = pr_repo(step)
     pr = step.pr_number or (url.rstrip("/").rsplit("/", 1)[-1] if url else "")

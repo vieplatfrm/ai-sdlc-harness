@@ -786,3 +786,40 @@ def test_a_technical_pbi_runs_the_technical_first_step(env, monkeypatch, capsys)
 def test_init_records_the_workflow_in_the_progress_file(env):
     assert runner.main(["init", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
     assert "Workflow: sdlc" in git(env["origin"], "show", f"progress/{PBI}:specs/{PBI}/progress.md")
+
+
+# ---------------------------------------------------------------- HITL gate flags (G79)
+
+def test_merge_policy_flag_beats_config_and_hold_keeps_a_person(monkeypatch):
+    cfg = {"review": {"human_merge": "every-step", "hold": ["adr"]}}
+    assert rs.merge_policy(cfg, "plan") == "every-step"
+    monkeypatch.setenv("HARNESS_HUMAN_MERGE", "no-open-questions")
+    assert rs.merge_policy(cfg, "plan") == "no-open-questions"
+    assert rs.merge_policy(cfg, "adr") == "every-step"            # review.hold
+    monkeypatch.setenv("HARNESS_HOLD", "plan")
+    assert rs.merge_policy(cfg, "plan") == "every-step"           # --hold
+
+
+def test_flag_turns_auto_merge_on_without_a_config_change(env, monkeypatch):
+    monkeypatch.setenv("HARNESS_HUMAN_MERGE", "no-open-questions")
+    monkeypatch.setattr(rs, "open_questions", lambda step, wd: [])
+    ctx = run_po(env)
+    assert ctx.stages["finish"]["auto_merge"]["state"] == "enabled"
+
+
+def test_gate_flags_reach_the_environment(monkeypatch):
+    monkeypatch.delenv("HARNESS_HUMAN_MERGE", raising=False)
+    monkeypatch.delenv("HARNESS_HOLD", raising=False)
+    args = runner.build_parser().parse_args(
+        ["orchestrate", "--pbi", "1", "--human-merge", "no-open-questions", "--hold", "plan,adr"])
+    runner.apply_gate_flags(args)
+    assert os.environ["HARNESS_HUMAN_MERGE"] == "no-open-questions" and os.environ["HARNESS_HOLD"] == "plan,adr"
+    monkeypatch.delenv("HARNESS_HUMAN_MERGE")
+    monkeypatch.delenv("HARNESS_HOLD")
+
+
+def test_config_rejects_a_bad_hold(cfg):
+    import copy
+    bad = copy.deepcopy(cfg)
+    bad["review"] = {"hold": "plan"}
+    assert any("review.hold" in e for e in hc.check_config(bad))

@@ -615,6 +615,9 @@ def check_config(cfg: dict) -> list[str]:
     rv = cfg.get("review") or {}
     if rv.get("human_merge", HUMAN_MERGE_OPTIONS[0]) not in HUMAN_MERGE_OPTIONS:
         errors.append(f"review.human_merge: '{rv.get('human_merge')}' is not one of: {', '.join(HUMAN_MERGE_OPTIONS)}")
+    hold = rv.get("hold", [])
+    if not isinstance(hold, list) or not all(isinstance(x, str) and x for x in hold):
+        errors.append("review.hold: must be a list of role names that always keep a human merge")
     if rv.get("merge_method", MERGE_METHODS[0]) not in MERGE_METHODS:
         errors.append(f"review.merge_method: '{rv.get('merge_method')}' is not one of: {', '.join(MERGE_METHODS)}")
     agent_runs = (cfg.get("runner") or {}).get("agent_runs", AGENT_RUNS_OPTIONS[0])
