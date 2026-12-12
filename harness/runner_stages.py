@@ -540,13 +540,18 @@ def auto_merge(step: Step, a, url: str, wd: Path) -> dict | None:
     question, and off again when one appears. GitHub merges when the required checks pass.
     A failure here never fails the run: a person can still merge. None: the policy is off."""
     rv = step.cfg.get("review") or {}
-    if merge_policy(step.cfg, step.role) != "no-open-questions":
+    mode = merge_policy(step.cfg, step.role)
+    if mode not in ("no-open-questions", "autopilot"):
         return None
     repo = pr_repo(step)
     pr = step.pr_number or (url.rstrip("/").rsplit("/", 1)[-1] if url else "")
     if not str(pr).isdigit():
         return {"state": "failed", "detail": f"no PR number in '{url}'"}
     open_q = open_questions(step, wd)
+    if mode == "autopilot":  # G80: the defaults of the agent stand; the PR description still lists them
+        if open_q:
+            step.audit("auto_merge_defaults", step="finish", pr=pr, questions=open_q[:10])
+        open_q = []
     if not open_q and step.pr_number and not (wd / ops.PR_DESCRIPTION).is_file():
         # A review run that kept the PR description: its questions are not re-read here, so do not turn it on.
         result = {"state": "skipped", "detail": "the PR description was not re-read in this review run"}
@@ -564,6 +569,17 @@ def auto_merge(step: Step, a, url: str, wd: Path) -> dict | None:
         result = {"state": "failed", "detail": alog.redact(str(exc))[:300]}
     step.audit("auto_merge", step="finish", pr=pr, **result)
     return result
+
+
+def merge_now(cfg: dict, role: str, a, repo: str, pr) -> tuple[bool, str]:
+    """autopilot: merge a PR whose checks are green (G80). Used when GitHub auto-merge is not available
+    (no required checks, or the option is off). Returns (merged, why not)."""
+    if merge_policy(cfg, role) != "autopilot":
+        return False, "not autopilot"
+    try:
+        return True, a.merge_pr(repo, pr, (cfg.get("review") or {}).get("merge_method", "squash"))
+    except Exception as exc:
+        return False, alog.redact(str(exc))[:200]
 
 
 def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = None) -> dict:

@@ -219,7 +219,8 @@ def _line(p: dict) -> str:
 
 
 def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond: bool = True,
-          unknown_retries: int = 3, once: bool = False, init=None, complete=None, each=None) -> dict:
+          unknown_retries: int = 3, once: bool = False, init=None, complete=None, each=None,
+          merge: bool = False) -> dict:
     """Run the workflow of one PBI until a person is needed. Returns {"stop": reason, "code": exit code}.
 
     get_plan() -> the dict of `plan`; run(kind, item) -> exit code, kind is "run" or "respond"; both are
@@ -293,6 +294,14 @@ def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond
             if once:
                 return {"stop": "once", "code": 0}
             continue
+        if merge and p["waiting"]:  # autopilot (G80): merge the PRs whose checks are green
+            merged = [w for w in p["waiting"] if run("merge", w) == 0]
+            if merged:
+                out("autopilot merged: " + ", ".join(w["pr"] for w in merged))
+                last_line, unknown = None, 0
+                if once:
+                    return {"stop": "once", "code": 0}
+                continue
         if not p["waiting"]:
             if any(b.get("unknown") for b in p["blocked"]) and unknown < unknown_retries:
                 unknown += 1

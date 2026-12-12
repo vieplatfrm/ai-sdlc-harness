@@ -808,14 +808,14 @@ def test_flag_turns_auto_merge_on_without_a_config_change(env, monkeypatch):
 
 
 def test_gate_flags_reach_the_environment(monkeypatch):
-    monkeypatch.delenv("HARNESS_HUMAN_MERGE", raising=False)
-    monkeypatch.delenv("HARNESS_HOLD", raising=False)
+    monkeypatch.setenv("HARNESS_HUMAN_MERGE", "")     # registers both names: monkeypatch restores them at the end
+    monkeypatch.setenv("HARNESS_HOLD", "")
+    monkeypatch.delenv("HARNESS_HUMAN_MERGE")
+    monkeypatch.delenv("HARNESS_HOLD")
     args = runner.build_parser().parse_args(
         ["orchestrate", "--pbi", "1", "--human-merge", "no-open-questions", "--hold", "plan,adr"])
     runner.apply_gate_flags(args)
     assert os.environ["HARNESS_HUMAN_MERGE"] == "no-open-questions" and os.environ["HARNESS_HOLD"] == "plan,adr"
-    monkeypatch.delenv("HARNESS_HUMAN_MERGE")
-    monkeypatch.delenv("HARNESS_HOLD")
 
 
 def test_config_rejects_a_bad_hold(cfg):
@@ -823,3 +823,20 @@ def test_config_rejects_a_bad_hold(cfg):
     bad = copy.deepcopy(cfg)
     bad["review"] = {"hold": "plan"}
     assert any("review.hold" in e for e in hc.check_config(bad))
+
+
+def test_autopilot_ignores_open_questions_and_merges_with_the_default(env, monkeypatch):
+    monkeypatch.setenv("HARNESS_HUMAN_MERGE", "autopilot")
+    ctx = run_po(env)                      # the BA fixture has Q1 with a default: no-open-questions waits, autopilot not
+    assert ctx.stages["finish"]["auto_merge"]["state"] == "enabled"
+
+
+def test_merge_now_needs_autopilot_and_reports_a_failure(monkeypatch):
+    class A:
+        def merge_pr(self, repo, pr, method):
+            raise RuntimeError("CI=pending")
+    assert rs.merge_now({}, "plan", A(), "o/r", "5") == (False, "not autopilot")
+    monkeypatch.setenv("HARNESS_HUMAN_MERGE", "autopilot")
+    assert rs.merge_now({}, "plan", A(), "o/r", "5") == (False, "CI=pending")
+    monkeypatch.setenv("HARNESS_HOLD", "plan")
+    assert rs.merge_now({}, "plan", A(), "o/r", "5") == (False, "not autopilot")

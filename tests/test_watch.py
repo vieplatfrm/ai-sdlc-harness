@@ -239,3 +239,24 @@ def test_every_role_of_the_default_workflow_has_an_agent_file(cfg):
     for sid in hc.roles(cfg):
         name = hc.role_cfg(cfg, sid)["agent"].split(":", 1)[1]
         assert (runner.HARNESS_HOME / "agents" / f"{name}.md").is_file(), sid
+
+
+# ---------------------------------------------------------------- autopilot (G80)
+
+def test_autopilot_merges_a_waiting_pr_and_goes_on_without_sleeping():
+    sim = Sim([plan(nxt=["product"]),
+               plan(waiting=[("product", "#5", False, "")]),
+               plan(nxt=["requirements"]),
+               plan(done=True)])
+    assert sim.go(merge=True) == {"stop": "done", "code": 0}
+    assert sim.runs == [("run", "product", None), ("merge", "product", "#5"), ("run", "requirements", None)]
+    assert sim.sleeps == []
+
+
+def test_autopilot_waits_while_checks_run_and_a_person_mode_never_merges():
+    sim = Sim([plan(waiting=[("product", "#5", False, "")]), plan(done=True)], exit_codes=[1])
+    sim.go(merge=True)
+    assert sim.runs == [("merge", "product", "#5")] and sim.sleeps == [7]   # not merged yet: poll again
+    sim = Sim([plan(waiting=[("product", "#5", False, "")]), plan(done=True)])
+    sim.go()
+    assert ("merge", "product", "#5") not in sim.runs
