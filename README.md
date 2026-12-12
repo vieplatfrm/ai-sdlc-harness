@@ -280,8 +280,10 @@ them. Open questions still stop auto-merge in `no-open-questions`, and deploy re
 **Autopilot (`--human-merge autopilot`, G80).** No person merges and no person answers: the agent's default answers
 each open question (the PR description still lists them, and the audit log records `auto_merge_defaults`), the
 harness turns on GitHub auto-merge, and when GitHub cannot (no required checks, or auto-merge is off in the repo)
-the watch loop merges each waiting PR with `harness merge --pr N` as soon as every check on its head is green.
-A red or pending check never merges. The loop then runs until the workflow is done, a run needs a person, or a
+the watch loop merges each waiting PR with `harness merge --pr N` on its first poll. A check that is red,
+pending or cannot run does not stop it (the audit log and the output say `merged (CI=..., forced)`);
+`--require-green` keeps the green-only rule. A later step still reads the CI state of its input files (gate E3),
+so a forced merge of a file with a red check can block the step that needs it until `harness revalidate` or a fix. The loop then runs until the workflow is done, a run needs a person, or a
 step is blocked. `--hold ROLE,...` keeps a person on the roles you name, for example `--hold plan,adr`.
 Every merge is a commit on `main` and the audit log keeps the defaults, so review them after the run.
 

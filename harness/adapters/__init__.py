@@ -51,7 +51,7 @@ class PbiAdapter(ABC):
     def set_auto_merge(self, repo: str, pr, on: bool, method: str = "squash") -> str:  # optional
         raise NotImplementedError
 
-    def merge_pr(self, repo: str, pr, method: str = "squash") -> str:  # optional
+    def merge_pr(self, repo: str, pr, method: str = "squash", require_green: bool = False) -> str:  # optional
         raise NotImplementedError
 
 

@@ -251,16 +251,18 @@ class GitHubAdapter(PbiAdapter):
                         "{ clientMutationId } }", {"id": node})
         return "disabled"
 
-    def merge_pr(self, repo: str, pr, method: str = "squash") -> str:
-        """Merge a PR now, only when every check on its head is green (autopilot, G80)."""
+    def merge_pr(self, repo: str, pr, method: str = "squash", require_green: bool = False) -> str:
+        """Merge a PR now (autopilot, G80/G81). A check that is red, pending or cannot run does not stop it,
+        unless `require_green`. Returns "merged" or "merged (CI=<state>, forced)"."""
         sha = ((self.gh.get(f"/repos/{repo}/pulls/{int(pr)}") or {}).get("head") or {}).get("sha")
         if not sha:
             raise KeyError(f"PR {pr} not found in {repo}")
         state = self.gh.commit_ci_state(repo, sha)
-        if state not in ("success", "none"):
+        green = state in ("success", "none")
+        if require_green and not green:
             raise RuntimeError(f"CI={state}")
         self.gh.request("PUT", f"/repos/{repo}/pulls/{int(pr)}/merge", {"merge_method": method, "sha": sha})
-        return "merged"
+        return "merged" if green else f"merged (CI={state}, forced)"
 
     # ------------------------------------------------------------ project helpers
     def _load_project(self):
