@@ -387,7 +387,11 @@ def rework_of(wf: dict) -> dict | None:
     rw = wf.get("rework")
     if not isinstance(rw, dict):
         return None
-    return {"step": str(rw.get("step") or ""), "max_rounds": int(rw.get("max_rounds", 2))}
+    rounds = int(rw.get("max_rounds", 2))
+    allowed = os.environ.get("HARNESS_REWORK_ROUNDS", "")   # G85: --rework-rounds N, a person allows more rounds
+    if allowed.isdigit() and int(allowed) > 0:
+        rounds = int(allowed)
+    return {"step": str(rw.get("step") or ""), "max_rounds": rounds}
 
 
 def workflow(cfg: dict, name: str | None = None) -> dict:

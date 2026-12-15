@@ -856,6 +856,9 @@ def apply_gate_flags(args) -> None:
     hold = getattr(args, "hold", None)
     if hold:
         os.environ["HARNESS_HOLD"] = hold
+    rounds = getattr(args, "rework_rounds", None)
+    if rounds:
+        os.environ["HARNESS_REWORK_ROUNDS"] = str(rounds)
 
 
 def gate_args(sp) -> None:
@@ -870,6 +873,8 @@ def gate_args(sp) -> None:
                          "also when a check is red, pending or cannot run)")
     sp.add_argument("--hold", metavar="ROLE,...",
                     help="roles whose PR keeps a human merge even with --human-merge no-open-questions")
+    sp.add_argument("--rework-rounds", type=int, metavar="N",
+                    help="rework rounds allowed for this run, in place of rework.max_rounds of the workflow (G85)")
 
 
 def cmd_orchestrate(args) -> int:

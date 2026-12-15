@@ -134,3 +134,13 @@ def test_the_check_wants_the_heading_every_finding_and_the_old_tasks(tmp_path, c
 def test_the_argv_of_a_rework_run_has_the_flag():
     argv = runner._step_argv("run", {"role": "plan", "pbi": "2", "task": None, "rework": True}, Path("/x"))
     assert argv[-1] == "--rework" and "--role" in argv
+
+
+def test_a_person_can_allow_more_rework_rounds_for_one_run(monkeypatch):
+    """G85: --rework-rounds N beats rework.max_rounds, without a config change."""
+    wf = {"rework": {"step": "plan", "max_rounds": 2}}
+    monkeypatch.delenv("HARNESS_REWORK_ROUNDS", raising=False)
+    assert hc.rework_of(wf)["max_rounds"] == 2
+    monkeypatch.setenv("HARNESS_REWORK_ROUNDS", "3")
+    assert hc.rework_of(wf)["max_rounds"] == 3
+    assert hc.rework_of({}) is None
