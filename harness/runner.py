@@ -691,6 +691,12 @@ def pbi_status(args) -> list[dict]:
                 gate = "done"
             elif pr == UNKNOWN_PR and artifact == "-":  # G53: a merged task must not look ready
                 gate = "PR state not read (GitHub error): run again"
+            elif pr.endswith("open") and status == "stale":
+                # G84: a re-run of a stale step: its new PR is open, the old artifact is still on the default branch
+                gate = "in review"
+                n = _to_answer(cfg, gh, repos.get("code") if code else repos.get("specs"), pr.split()[0].lstrip("#"))
+                if n:
+                    gate = f"in review: {n} to answer"
             elif pr.endswith(("open", "merged")) and artifact == "-":
                 gate = "in review" if pr.endswith("open") else "done"
                 if pr.endswith("open"):

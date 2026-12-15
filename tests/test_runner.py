@@ -378,6 +378,21 @@ def test_status_does_not_offer_a_task_when_github_fails(env, monkeypatch, capsys
     assert runner._pr_state(Down(), "o/r", "b") == runner.UNKNOWN_PR
 
 
+def test_a_rerun_of_a_stale_step_with_an_open_pr_is_in_review(env, merge_role, monkeypatch):
+    """G84: the artifact on the default branch is stale and the re-run's PR is open: the step waits for a merge."""
+    merge_role(env["repo"], "requirements")
+    path = env["repo"] / "specs" / PBI / "requirements.md"
+    path.write_text(path.read_text().replace("status: approved", "status: stale", 1))
+    git(env["repo"], "commit", "-qam", "stale")
+    git(env["repo"], "push", "-q", "origin", "main")
+    git(env["repo"], "fetch", "-q", "origin")
+    monkeypatch.setattr(runner, "_pr_state", lambda gh, repo, branch: "#9 open")
+    monkeypatch.setattr(runner, "_to_answer", lambda *a, **k: 0)
+    rows = runner.pbi_status(argparse.Namespace(pbi=PBI, repo=str(env["repo"]), offline=True, code_dir=None))
+    po = next(r for r in rows if r["role"] == "requirements")
+    assert po["status"] == "stale" and po["gate"] == "in review"
+
+
 # ---------------------------------------------------------------- progress file (G56)
 
 def test_init_opens_a_pr_with_the_progress_file(env):
