@@ -98,7 +98,11 @@ class RunContext:
         return cls(**json.loads((Path(audit_dir) / CONTEXT).read_text(encoding="utf-8")))
 
     def cfg(self) -> dict:
-        cfg = hc.load_config(self.specs_clone or self.specs_dir, code_dir=self.code_clone or self.code_dir)
+        # The code repo's own config (G34) comes from the run's code tree: it is on the base branch the run
+        # builds on, and the person's clone may be on another branch (G82). Before prepare, the clone.
+        code = self.code_dir if self.code_dir and (Path(self.code_dir) / hc.OVERRIDES_FILE).is_file() \
+            else self.code_clone or self.code_dir
+        cfg = hc.load_config(self.specs_clone or self.specs_dir, code_dir=code)
         return hc.for_pbi(cfg, self.pbi, repo=self.specs_clone or self.specs_dir, workflow=self.workflow)
 
     def step(self, cfg: dict | None = None) -> rs.Step:

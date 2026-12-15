@@ -563,8 +563,16 @@ def auto_merge(step: Step, a, url: str, wd: Path) -> dict | None:
                 a.set_auto_merge(repo, pr, False)
             result = {"state": "skipped", "detail": "open questions: " + ", ".join(open_q[:10])}
         else:
-            a.set_auto_merge(repo, pr, True, rv.get("merge_method", "squash"))
-            result = {"state": "enabled", "detail": f"auto-merge ({rv.get('merge_method', 'squash')})"}
+            method = rv.get("merge_method", "squash")
+            try:
+                a.set_auto_merge(repo, pr, True, method)
+                result = {"state": "enabled", "detail": f"auto-merge ({method})"}
+            except Exception as exc:
+                if "clean status" not in str(exc):
+                    raise
+                # G83: GitHub refuses auto-merge on a PR that can merge now (nothing left to wait for).
+                # The policy says merge when no question is open, so merge it.
+                result = {"state": "merged", "detail": a.merge_pr(repo, pr, method)}
     except Exception as exc:  # no permission, auto-merge off in the repo, ...
         result = {"state": "failed", "detail": alog.redact(str(exc))[:300]}
     step.audit("auto_merge", step="finish", pr=pr, **result)

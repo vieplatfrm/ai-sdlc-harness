@@ -299,6 +299,20 @@ def test_config_vars_reach_the_hooks_not_the_rest_of_env_file(env, monkeypatch):
     assert "SECRET_THING" not in e
 
 
+def test_code_config_comes_from_the_run_code_tree_not_the_clone(env, tmp_path):
+    # G82: the person's code clone is on main (no overrides); the run's code tree is on develop.
+    clone, tree = tmp_path / "clone", tmp_path / "tree"
+    clone.mkdir(), tree.mkdir()
+    (tree / hc.OVERRIDES_FILE).write_text("commands:\n  tests:\n    - npm test\n")
+    ctx = runner.RunContext(role="implement", pbi=PBI, task="T-01", pr_number=None, specs_dir=str(env["repo"]),
+                            code_dir=str(tree), run_id="r1", audit_dir="/tmp/a", model="m",
+                            specs_clone=str(env["repo"]), code_clone=str(clone))
+    assert ctx.cfg()["commands"]["tests"] == ["npm test"]
+    (clone / hc.OVERRIDES_FILE).write_text("commands:\n  tests:\n    - make test\n")
+    ctx.code_dir = str(tmp_path / "not-made-yet")  # before prepare: the clone
+    assert ctx.cfg()["commands"]["tests"] == ["make test"]
+
+
 def test_per_task_role_needs_task(env):
     assert runner.main(["gate", "--role", "implement", "--pbi", PBI, "--repo", str(env["repo"])]) == 2
 
@@ -530,6 +544,22 @@ def test_auto_merge_turns_on_without_open_questions(env, monkeypatch):
     ctx = run_po(env)
     assert any(c[0] == "set_auto_merge" and c[2:] == ("9", True, "rebase") for c in env["adapter"].calls)
     assert ctx.stages["finish"]["auto_merge"]["state"] == "enabled"
+
+
+def test_auto_merge_on_a_clean_pr_merges_it_now(env, monkeypatch):
+    # G83: GitHub answers "Pull request is in clean status" when there is nothing to wait for.
+    set_human_merge(env["repo"], "no-open-questions")
+    monkeypatch.setattr(rs, "open_questions", lambda step, wd: [])
+
+    def refuse(repo, pr, on, method="squash"):
+        raise RuntimeError("GitHub 200: Pull request Pull request is in clean status")
+
+    monkeypatch.setattr(env["adapter"], "set_auto_merge", refuse, raising=False)
+    monkeypatch.setattr(env["adapter"], "merge_pr", lambda repo, pr, method="squash", require_green=False:
+                        env["adapter"].calls.append(("merge_pr", str(pr), method)) or "merged", raising=False)
+    ctx = run_po(env)
+    assert ("merge_pr", "9", "squash") in env["adapter"].calls
+    assert ctx.stages["finish"]["auto_merge"] == {"state": "merged", "detail": "merged"}
 
 
 def test_auto_merge_failure_does_not_fail_the_run(env, monkeypatch):
