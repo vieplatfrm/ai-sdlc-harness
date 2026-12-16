@@ -21,6 +21,11 @@ def path(pbi) -> str:
     return FILE.format(pbi=pbi)
 
 
+# G89: a gate check that lost its connection says nothing about the step. The loop asks again.
+CONNECTION_ERRORS = ("Remote end closed connection", "Connection reset", "Connection refused", "timed out",
+                     "urlopen error", "Temporary failure in name resolution")
+
+
 def state_of(row: dict) -> tuple[str, str]:
     """(state, note) for one row of `runner.pbi_status`."""
     gate = row.get("gate") or ""
@@ -30,7 +35,8 @@ def state_of(row: dict) -> tuple[str, str]:
         return "in review", gate.partition(":")[2].strip()
     if gate in ("READY", "PASS (partial)"):
         return "ready", ""
-    if gate.startswith("PR state not read"):
+    if gate.startswith("PR state not read") or \
+            ("check crashed:" in gate and any(t in gate for t in CONNECTION_ERRORS)):   # G89
         return "unknown", "GitHub did not answer"
     return "waiting", gate.removeprefix("NOT READY:").strip()[:100]
 

@@ -156,3 +156,12 @@ def test_a_rework_round_runs_after_the_plan_step_ran_in_the_same_loop():
     result = orch.watch(lambda: next(plans), lambda kind, item: ran.append(item["command"]) or 0,
                         sleep=lambda s: None, out=lambda s: None)
     assert ran == ["plan", "rework"] and result["stop"] == "done"
+
+
+def test_a_gate_check_that_lost_its_connection_is_unknown_not_blocked():
+    """G89: one dropped GitHub connection stopped the loop, though the step was ready."""
+    from harness import progress
+    assert progress.state_of({"gate": "NOT READY: E7 check crashed: Remote end closed connection without response"}) \
+        == ("unknown", "GitHub did not answer")
+    assert progress.state_of({"gate": "NOT READY: E7 check crashed: KeyError: 'tasks'"})[0] == "waiting"
+    assert progress.state_of({"gate": "NOT READY: E7 T-17 has no merged PR"})[0] == "waiting"
