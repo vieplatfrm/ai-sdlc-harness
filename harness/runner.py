@@ -476,7 +476,8 @@ def _tool_target(inp: dict) -> str:
 def live_line(rec: dict) -> str | None:
     """One short line per interesting stream-json record, or None."""
     kind = rec.get("type")
-    content = (rec.get("message") or {}).get("content") or []
+    message = rec.get("message")   # G88: a `system` record can carry its message as a string
+    content = (message.get("content") if isinstance(message, dict) else None) or []
     if kind == "assistant":
         out = [f"  → {c.get('name')} {_tool_target(c.get('input') or {})}".rstrip()
                for c in content if isinstance(c, dict) and c.get("type") == "tool_use"]

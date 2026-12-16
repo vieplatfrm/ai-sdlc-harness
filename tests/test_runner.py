@@ -902,3 +902,10 @@ def test_autopilot_merges_a_red_pr_and_require_green_does_not(monkeypatch):
     monkeypatch.setenv("HARNESS_REQUIRE_GREEN", "1")
     assert rs.merge_now({}, "adr", A(), "o/r", "5") == (False, "CI=failure")
     assert seen == [False, True]
+
+
+def test_live_line_shows_a_record_whose_message_is_a_string():
+    """G88: the permission_denied event of Claude Code crashed the runner, and with it the step."""
+    line = runner.live_line({"type": "system", "subtype": "permission_denied", "tool_name": "Bash",
+                             "message": "This command passes a shell -c script that runs rm"})
+    assert line == "  · permission_denied: This command passes a shell -c script that runs rm"
