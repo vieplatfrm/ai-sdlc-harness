@@ -508,6 +508,13 @@ ISOLATION_ARGS = ["--setting-sources", "project,local",
                   "--settings", json.dumps({"enabledPlugins": {"cc-plugin-agents-md@builtin": False}})]
 
 
+def usage_limit(rec: dict) -> str | None:
+    """G92: the message of Claude Code when the account has no usage left, else None."""
+    if rec.get("api_error") != "usage_limit_reached":
+        return None
+    return str((rec.get("api_error_params") or {}).get("plan_limit_line") or "usage limit reached")
+
+
 def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
     cfg = ctx.cfg()
     work = ctx.step(cfg).work_dir
@@ -521,6 +528,7 @@ def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
     base = [claude_bin(), "--plugin-dir", str(HARNESS_HOME), "--agent", agent,
             "--model", ctx.model, *ISOLATION_ARGS]
     env = agent_env(ctx, cfg)
+    limited = None
     alog.append(Path(ctx.audit_dir), {"event": "agent_started", "role": ctx.role, "pbi_id": ctx.pbi,
                                       "step": "agent", "result": "interactive" if interactive else "headless"})
     say(f"agent: {agent} ({ctx.model}) in {work}")
@@ -539,12 +547,19 @@ def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
                 out.write(line)
                 out.flush()
                 try:
-                    shown = live_line(json.loads(line))
+                    rec = json.loads(line)
                 except ValueError:
-                    shown = None
+                    rec, shown = None, None
+                if isinstance(rec, dict):
+                    limited = usage_limit(rec) or limited
+                    shown = live_line(rec)
                 if shown:
                     say(shown)
             code = proc.wait()
+    if limited:
+        ctx.mark("agent", exit_code=code, interactive=interactive, outcome="usage_limit")
+        raise UsageError(f"the agent did not finish: {limited}. Nothing is wrong with the step. "
+                         "Run the same command again after the limit resets")
     state_file = Path(ctx.audit_dir) / "state.json"
     state = json.loads(state_file.read_text()) if state_file.is_file() else {}
     ctx.mark("agent", exit_code=code, interactive=interactive, tries=state.get("tries", 0),

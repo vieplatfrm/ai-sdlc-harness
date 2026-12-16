@@ -87,6 +87,13 @@ def rework_state(cfg: dict, plan_text: str | None, demo_text: str | None) -> dic
     rw = wf.get("rework")
     if not rw or demo_text is None:
         return None
+    from harness import frontmatter as fm
+    try:
+        stale = fm.parse(demo_text).get("status") == "stale"
+    except fm.FrontMatterError:
+        stale = False
+    if stale:   # G93: CI marked the report stale. Its text changed, but no new demo ran: it asks for nothing yet
+        return {"step": rw["step"], "state": "stale"}
     token = digest(demo_text)
     rounds = [(int(n), d) for n, d in ROUND_RE.findall(plan_text or "")]
     state = "added" if any(d == token for _, d in rounds) else \
@@ -141,6 +148,9 @@ def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd, rea
                             f"{rw['round']})", "role": rw["step"], "task": None, "rework": True,
                             "command": run_cmd(pbi, {"role": rw["step"], "task": None, "gate": "READY"})
                             + " --rework"})
+        elif rw and rw["state"] == "stale":
+            blocked_out.append({"step": "rework", "unknown": False, "transient": True,
+                                "why": f"{todo[0]['file']} is stale; waiting for the steps before it to run again"})
         elif rw and rw["state"] == "added":   # merged: CI marks the steps downstream of plan.md stale
             blocked_out.append({"step": "rework", "unknown": False, "transient": True,
                                 "why": f"round {rw['round'] - 1} is in plan.md; waiting for the downstream steps "

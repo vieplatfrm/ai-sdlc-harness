@@ -909,3 +909,11 @@ def test_live_line_shows_a_record_whose_message_is_a_string():
     line = runner.live_line({"type": "system", "subtype": "permission_denied", "tool_name": "Bash",
                              "message": "This command passes a shell -c script that runs rm"})
     assert line == "  · permission_denied: This command passes a shell -c script that runs rm"
+
+
+def test_usage_limit_is_read_from_the_stream():
+    """G92: a run that hit the usage limit was reported as `.harness/pr-description.md is missing`."""
+    line = "You've hit your 5-hour limit · resets 9:40pm (Asia/Ho_Chi_Minh)"
+    assert runner.usage_limit({"type": "assistant", "api_error": "usage_limit_reached",
+                               "api_error_params": {"plan_limit_line": line}}) == line
+    assert runner.usage_limit({"type": "assistant", "message": {"content": []}}) is None

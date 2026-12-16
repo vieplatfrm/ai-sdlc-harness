@@ -178,3 +178,12 @@ def test_a_step_that_ran_before_a_rework_round_runs_again_after_it():
     result = orch.watch(lambda: next(plans), lambda kind, item: ran.append(item["command"]) or 0,
                         sleep=lambda s: None, out=lambda s: None)
     assert ran == ["quality", "rework", "quality"] and result["stop"] == "done"
+
+
+def test_a_demo_that_ci_marked_stale_does_not_start_another_round(cfg):
+    """G93: the mark changes the text of demo.md, so its digest no longer matched the round that answers it."""
+    view = hc.resolve({**cfg, "workflow": "technical"})
+    demo = "---\nstatus: stale\nopen_findings: 1\n---\n| F-06 | bug | REQ-02 | major | no proof | open |\n"
+    plan_text = "### Round 5 (demo ac53c5f)\n"
+    assert orch.rework_state(view, plan_text, demo)["state"] == "stale"
+    assert orch.rework_state(view, plan_text, demo.replace("stale", "approved"))["state"] != "stale"
