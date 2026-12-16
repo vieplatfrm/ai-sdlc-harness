@@ -144,3 +144,15 @@ def test_a_person_can_allow_more_rework_rounds_for_one_run(monkeypatch):
     monkeypatch.setenv("HARNESS_REWORK_ROUNDS", "3")
     assert hc.rework_of(wf)["max_rounds"] == 3
     assert hc.rework_of({}) is None
+
+
+def test_a_rework_round_runs_after_the_plan_step_ran_in_the_same_loop():
+    """G86: the loop ran `plan` as a stale step, later the demo asked for a rework round (also the `plan` role)."""
+    step = {"step": "TL", "role": "plan", "task": None, "command": "plan"}
+    rework = {"step": "TL (rework round 4)", "role": "plan", "task": None, "rework": True, "command": "rework"}
+    base = {"pbi": "62", "done": False, "waiting": [], "blocked": [], "rework": []}
+    plans = iter([{**base, "next": [step]}, {**base, "next": [rework]}, {**base, "next": [], "done": True}])
+    ran = []
+    result = orch.watch(lambda: next(plans), lambda kind, item: ran.append(item["command"]) or 0,
+                        sleep=lambda s: None, out=lambda s: None)
+    assert ran == ["plan", "rework"] and result["stop"] == "done"

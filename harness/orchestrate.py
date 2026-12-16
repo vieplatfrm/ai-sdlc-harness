@@ -262,7 +262,8 @@ def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond
             return {"stop": "done", "code": 0}
         item = p["next"][0] if p["next"] else None
         if item:
-            key = (item["role"], item.get("task"))
+            # G86: a rework round runs the plan step again; it is not a repeat of the plan run before it
+            key = (item["role"], item.get("task"), item["step"] if item.get("rework") else None)
             if key in ran:  # it ran, and the step is ready again: GitHub may lag, or the run opened no PR
                 if ran[key] == 1:
                     ran[key] = 2
