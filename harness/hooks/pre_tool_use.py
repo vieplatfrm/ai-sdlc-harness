@@ -265,6 +265,13 @@ def host_allowed(host: str, allow: list[str]) -> bool:
     return any(host == a or host.endswith("." + a) for a in allow)
 
 
+def allowed_hosts(run: common.Run, cfg: dict) -> list[str]:
+    """`network.allow`, plus `network_allow` of the step that runs (G91: the demo reaches the app on loopback)."""
+    allow = list((cfg.get("network") or {}).get("allow") or [])
+    step = (cfg.get("roles") or {}).get(run.role) or {}
+    return allow + [str(h) for h in step.get("network_allow") or []]
+
+
 def check_bash(cmd: str, run: common.Run, cfg: dict) -> str | None:
     if touches_audit(cmd, run):
         return "the audit folder is read-only for agents"
@@ -272,7 +279,7 @@ def check_bash(cmd: str, run: common.Run, cfg: dict) -> str | None:
         return "reading secrets or the environment is blocked"
     if re.search(r"\bgh\s+pr\s+merge\b|/pulls/\d+/merge\b|\bmergePullRequest\b", cmd):
         return "agents cannot merge. A human merges at the PR gate (P10)"
-    allow = list((cfg.get("network") or {}).get("allow") or [])
+    allow = allowed_hosts(run, cfg)
     for toks in _segments(cmd):
         name = Path(toks[0]).name
         if name == "git":
@@ -321,7 +328,7 @@ def decide(data: dict, run: common.Run, cfg: dict) -> str | None:
         return check_bash(ti.get("command") or "", run, cfg)
     if run.governed and tool == "WebFetch":
         host = urlparse(ti.get("url") or "").hostname or ""
-        allow = list((cfg.get("network") or {}).get("allow") or [])
+        allow = allowed_hosts(run, cfg)
         return None if host_allowed(host, allow) else f"network access to {host} is blocked"
     if run.governed and tool == "WebSearch":
         return "web search is not on the network allow-list"

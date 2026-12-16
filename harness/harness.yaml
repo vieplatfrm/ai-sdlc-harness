@@ -275,6 +275,9 @@ workflows:
 
       - id: demo
         role: ba-demo
+        network_allow:                 # G91: the demo calls the deployed app on this host, and nothing else
+          - localhost
+          - 127.0.0.1
         needs:
           - deploy
         inputs:
@@ -332,6 +335,9 @@ workflows:
       - *step-deploy
       - id: demo
         role: tl-demo
+        network_allow:                 # G91: the demo calls the deployed app on this host, and nothing else
+          - localhost
+          - 127.0.0.1
         needs:
           - deploy
         inputs:

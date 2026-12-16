@@ -165,3 +165,16 @@ def test_a_gate_check_that_lost_its_connection_is_unknown_not_blocked():
         == ("unknown", "GitHub did not answer")
     assert progress.state_of({"gate": "NOT READY: E7 check crashed: KeyError: 'tasks'"})[0] == "waiting"
     assert progress.state_of({"gate": "NOT READY: E7 T-17 has no merged PR"})[0] == "waiting"
+
+
+def test_a_step_that_ran_before_a_rework_round_runs_again_after_it():
+    """G90: quality ran, the demo asked for a round, and after the round quality is due again in the same loop."""
+    qa = {"step": "QE-2", "role": "quality", "task": None, "command": "quality"}
+    rework = {"step": "TL (rework round 4)", "role": "plan", "task": None, "rework": True, "command": "rework"}
+    base = {"pbi": "62", "done": False, "waiting": [], "blocked": [], "rework": []}
+    plans = iter([{**base, "next": [qa]}, {**base, "next": [rework]}, {**base, "next": [qa]},
+                  {**base, "next": [], "done": True}])
+    ran = []
+    result = orch.watch(lambda: next(plans), lambda kind, item: ran.append(item["command"]) or 0,
+                        sleep=lambda s: None, out=lambda s: None)
+    assert ran == ["quality", "rework", "quality"] and result["stop"] == "done"

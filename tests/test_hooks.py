@@ -191,3 +191,22 @@ def test_stop_blocks_a_handoff_to_an_earlier_step(agent_env, specs_repo, merge_r
     out = run_hook("stop.py", {"session_id": "s1", "cwd": str(specs_repo), "stop_hook_active": False}, agent_env)
     assert out["decision"] == "block" and "later step" in out["reason"]
     assert pre("Write", {"file_path": ".harness/handoffs.json"}, agent_env, specs_repo) is None   # the agent may write it
+
+
+def test_only_a_step_with_network_allow_reaches_loopback(cfg):
+    """G91: the demo step proves the deployed app; other steps and other hosts stay blocked."""
+    from harness import config as hc
+    from harness.hooks import pre_tool_use as ptu
+    view = hc.resolve({**cfg, "workflow": "technical"})
+
+    class Run:
+        governed = True
+        def __init__(self, role):
+            self.role = role
+        audit_dir = __import__("pathlib").Path("/nonexistent/harness-test-audit")
+
+    curl = "curl -sk https://localhost:8443/health"
+    assert ptu.check_bash(curl, Run("demo"), view) is None
+    assert "blocked" in ptu.check_bash(curl, Run("quality"), view)
+    assert "blocked" in ptu.check_bash("curl https://example.org", Run("demo"), view)
+    assert "blocked" in ptu.check_bash("curl http://192.168.10.1/", Run("demo"), view)

@@ -272,6 +272,8 @@ def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond
                     continue
                 out(f"stop: {item['step']} ran and is still ready. Check its PR and the run log.")
                 return {"stop": "no-progress", "code": 1}
+            if item.get("rework"):   # G90: after a new round, every later step is due again
+                ran = {}
             ran[key] = 1
             out(f"\n▶ {item['step']}: {item['command']}")
             code = run("run", item)
