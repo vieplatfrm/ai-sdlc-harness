@@ -108,7 +108,10 @@ def check_write(path: str, run: common.Run, cfg: dict) -> str | None:
         return f"role '{run.role}' may not write {rel}. Allowed: {', '.join(allowed_list(cfg, run))}"
     if Path(tempfile.gettempdir()).resolve() in target.parents:
         return None  # scratch files in the system temp folder, outside both repos
-    return f"{target} is outside the role's repos"
+    # G87: name the roots. An agent that mixed up two similar paths retried the wrong one until it ran out of tries.
+    roots = [f"{name} repo = {root}" for name, root in (("code", run.code_dir), ("specs", run.specs_dir)) if root]
+    return (f"{target} is outside the role's repos ({'; '.join(roots)}). Check the path: write below one of these "
+            "folders, or use a path relative to your working directory")
 
 
 def allowed_list(cfg: dict, run: common.Run) -> list[str]:

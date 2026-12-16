@@ -46,7 +46,9 @@ def test_path_guard(agent_env, specs_repo):
     assert pre("Write", {"file_path": ".harness/pr-description.md"}, agent_env, specs_repo) is None
     reason = pre("Edit", {"file_path": str(specs_repo / "specs/123/requirements.md")}, agent_env, specs_repo)
     assert reason and "may not write specs:specs/123/requirements.md" in reason
-    assert "outside the role's repos" in pre("Write", {"file_path": "/etc/hosts"}, agent_env, specs_repo)
+    denied = pre("Write", {"file_path": "/etc/hosts"}, agent_env, specs_repo)
+    assert "outside the role's repos" in denied
+    assert f"repo = {specs_repo.resolve()}" in denied   # G87: the message says where the agent can write
 
 
 @pytest.mark.parametrize("cmd,needle", [
