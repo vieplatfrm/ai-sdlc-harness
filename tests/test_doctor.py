@@ -144,6 +144,19 @@ def secret_routes(repo_secrets=(), org_secrets=()):
     }
 
 
+def test_needed_secrets_ignores_optional_provider_keys():
+    from pathlib import Path
+    body = (Path(__file__).resolve().parents[1] / ".github" / "workflows"
+            / "run-role.yml").read_text(encoding="utf-8")
+    routes = {
+        "/repos/acme/ai-sdlc-harness/contents/.github/workflows/run-role.yml": {
+            "content": base64.b64encode(body.encode()).decode()},
+    }
+    assert doctor.needed_secrets(FakeGH(routes), [CALLER]) == {
+        "HARNESS_APP_ID", "HARNESS_APP_PRIVATE_KEY",
+        "HARNESS_AUDIT_APP_ID", "HARNESS_AUDIT_APP_PRIVATE_KEY"}   # optional API keys are not required
+
+
 def test_needed_secrets_follow_the_called_workflow():
     assert doctor.needed_secrets(FakeGH(secret_routes()), [CALLER]) == {"ANTHROPIC_API_KEY", "HARNESS_APP_ID"}
 

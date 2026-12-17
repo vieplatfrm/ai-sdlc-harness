@@ -42,6 +42,24 @@ print(json.dumps({{"type": "result", "subtype": "success", "num_turns": 3, "tota
 """
 
 
+FAKE_CODEX = """#!{python}
+import json, os, shutil, sys
+from pathlib import Path
+fixtures = Path(os.environ["FAKE_FIXTURES"])
+assert "GITHUB_TOKEN" not in os.environ and "GH_TOKEN" not in os.environ, "token leaked to the agent"
+assert os.environ["HARNESS_ROLE"] == "requirements" and os.environ["HARNESS_PROVIDER"] == "codex"
+Path(os.environ["HARNESS_AUDIT_DIR"], "agent-argv.json").write_text(json.dumps(sys.argv[1:]))
+out = Path("specs") / os.environ["HARNESS_PBI"]
+out.mkdir(parents=True, exist_ok=True)
+shutil.copyfile(fixtures / "requirements.md", out / "requirements.md")
+Path(".harness").mkdir(exist_ok=True)
+shutil.copyfile(fixtures / "pr-description.md", ".harness/pr-description.md")
+print(json.dumps({{"type": "item.started", "item": {{"type": "command_execution", "command": "pytest -q"}}}}))
+print(json.dumps({{"type": "item.completed", "item": {{"type": "command_execution", "exit_code": 0}}}}))
+print(json.dumps({{"type": "turn.completed", "usage": {{"input_tokens": 10, "output_tokens": 5}}}}))
+"""
+
+
 class FakeAdapter:
     def __init__(self):
         self.calls: list[tuple] = []
@@ -141,6 +159,30 @@ def test_run_po_end_to_end(env):
     assert ok, msg
     events = [json.loads(x)["event"] for x in (Path(ctx.audit_dir) / alog.EVENTS).read_text().splitlines()]
     assert events[0] == "entry_passed" and "run_cost" in events and events[-1] == "pr_opened"
+
+
+def test_run_with_codex_provider(env, tmp_path, monkeypatch):
+    fake = tmp_path / "codex"
+    fake.write_text(FAKE_CODEX.format(python=sys.executable))
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("HARNESS_CODEX", str(fake))
+    code = runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]),
+                        "--offline", "--provider", "codex"])
+    assert code == 0
+    ctx = only_run(env["audit"])
+    assert ctx.provider == "codex"
+    assert ctx.model == hc.load_config(env["repo"])["models"]["map"]["codex"]["standard"]
+    assert ctx.stages["agent"]["provider"] == "codex" and ctx.stages["agent"]["output"] == "codex-output.jsonl"
+    assert ctx.stages["finish"]["outcome"] == "pr_opened"
+    argv = json.loads((Path(ctx.audit_dir) / "agent-argv.json").read_text())
+    assert argv[:4] == ["exec", "--json", "--skip-git-repo-check", "--ignore-user-config"]
+    assert argv[argv.index("--sandbox") + 1] == "workspace-write"
+    assert argv[argv.index("-m") + 1] == ctx.model
+    assert "You are the Business Analyst" in argv[-1] and "## Harness skills" in argv[-1]
+    out = Path(ctx.audit_dir) / "codex-output.jsonl"
+    assert out.is_file() and "turn.completed" in out.read_text()
+    events = [json.loads(x)["event"] for x in (Path(ctx.audit_dir) / alog.EVENTS).read_text().splitlines()]
+    assert "run_cost" in events and events[-1] == "pr_opened"
 
 
 def test_gate_not_ready_waits_and_stops(env, monkeypatch):
