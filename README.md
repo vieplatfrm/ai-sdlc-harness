@@ -4,6 +4,10 @@ One role, one step, one artifact, one PR. Seven role agents (PO, BA, SA, TL, QE-
 GitHub Issue to a feature on `develop`. Humans decide only at PR gates. Hooks and CI enforce the rules. Every action
 goes into a hash-chained audit log. The design is in [docs/plan.md](docs/plan.md).
 
+The role agents run on **Claude Code by default**. `provider:` in `harness.yaml` (or `HARNESS_PROVIDER` / `--provider`)
+selects **Codex**, **OpenCode**, or any configured agent CLI instead; the gates, workflows, audit log and PR flow stay
+the same.
+
 ```
 PBI (label: ready) ─▶ [BA] requirements.md ─▶ [TL] plan.md (design + tasks) ─▶ [SA] adr-log.md + ADRs
                    ─▶ [QE-1] test-spec.md ─▶ [Dev] feature/<pbi>-<task> ─▶ [QE-2] quality-report.md
@@ -26,6 +30,7 @@ each arrow = human merge ─▶ entry gate (E1–E8) ─▶ role agent ─▶ ex
 | `harness/audit/` | Audit log with hash chain, `publish.py`, append-only check |
 | `harness/runner.py` | Step runner (`harness` CLI): `run`, `gate`, `prepare`, `agent`, `finish`, `status`, `next` |
 | `harness/runner_stages.py` | The stages of one step. The runner and CI both call them |
+| `harness/providers/` | Agent CLI providers (`claude`, `codex`, `opencode`, custom `command`) and the OpenCode guard plugin |
 | `harness/ci/steps.py` | CI only: `config`, `route` (+ v1.1.0 aliases) |
 | `.github/workflows/` | Reusable `run-role.yml` and `validate.yml`; `ci.yml` for this repo |
 | `examples/` | Files to copy into the specs, code and audit repos |
@@ -53,6 +58,38 @@ highest first: the environment, `<repo>/.env`, `harness/.env`. Copy `harness/.en
 runs. In consumer repos, literal values in `harness-overrides.yaml` replace the variables before they are resolved.
 An undefined variable stops the load with exit code 2.
 
+### Choose the agent CLI (provider)
+
+`claude` is the default. Select another built-in provider in `harness-overrides.yaml` (or the default in
+`harness/harness.yaml`):
+
+```yaml
+provider: codex                       # claude | codex | opencode | a key of `providers`
+models:
+  map:
+    codex:
+      standard: gpt-5-codex          # model id per provider and role tier
+      strong: gpt-5
+    opencode:
+      standard: anthropic/claude-sonnet-4-5
+      strong: anthropic/claude-opus-4-1
+```
+
+`HARNESS_PROVIDER=codex` or `harness run --provider codex ...` selects one run. The resolver precedence is
+`--provider`, `HARNESS_PROVIDER`, then `provider:` in the config. A flat `models.map` (`standard: model-id`) still
+works for any provider. Role `model:` values are tiers (`standard`, `strong`) resolved in that provider's table.
+
+| Provider | CLI to install | Key / login | How it is guarded |
+|---|---|---|---|
+| `claude` (default) | `npm install -g @anthropic-ai/claude-code` | `ANTHROPIC_API_KEY` or Claude login | Harness plugin hooks (`--plugin-dir`, isolated settings) |
+| `codex` | `npm install -g @openai/codex` | `OPENAI_API_KEY` or Codex login | Codex sandbox (`providers.codex.sandbox`, default `workspace-write`) + `--ignore-user-config`; no GitHub token in the agent step |
+| `opencode` | `npm install -g @opencode/cli` | provider key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, ...) or `opencode auth login` | Generated OpenCode plugin calls `harness/hooks/guard.py` (same path, git, secret and network rules); isolated config and `HOME` |
+
+Each CLI can also be pointed at by `providers.<name>.binary` or `HARNESS_CLAUDE`, `HARNESS_CODEX`, `HARNESS_OPENCODE`.
+OpenCode runs with `--standalone` so its private config and environment are used. For another CLI, add a key under
+`providers:` with a `command` argv template (`{prompt}`, `{model}`, `{agent}`, `{role}`, `{work_dir}`,
+`{harness_home}`); see `harness/providers/custom.py`.
+
 ### Run a role step: `harness`
 
 One command runs one role step for one PBI, the same stages CI runs (`run-role.yml` calls them too):
@@ -60,7 +97,7 @@ One command runs one role step for one PBI, the same stages CI runs (`run-role.y
 ```
 harness run --role po --pbi 1
   gate ──────▶ prepare ─────────▶ agent ─────────────▶ finish
-  E1–E8        spec/<pbi>/<role>   claude -p, the role   stamp, exit gate, commit,
+  E1–E8        spec/<pbi>/<role>   provider CLI, the role   stamp, exit gate, commit,
   waiting if   branch, PBI,        agent, hooks on,      scope check, push, PR,
   not ready    status in progress  live log              status in review
 ```
@@ -71,7 +108,7 @@ cd /path/to/specs-repo                            # run from the specs repo
 harness next   --pbi 1                            # which roles can run now
 harness run    --role po --pbi 1                  # one step, end to end, PR opened
 harness run    --role po --pbi 1 --no-pr          # stop after the local commit
-harness run    --role po --pbi 1 --interactive    # watch and step in: a Claude session with the prompt sent
+harness run    --role po --pbi 1 --interactive    # watch and step in: an interactive provider session (Claude by default)
 harness run    --role dev --pbi 1 --task T-01 --code-dir ../code-repo
 harness respond --pr 7                            # the role agent answers the open review comments on PR #7
 harness respond --pr 4 --code                     # the same for a task PR in the code repo
@@ -134,11 +171,13 @@ harness agent   --role po --pbi 1 [--interactive]
 harness finish  --role po --pbi 1 [--no-pr]
 ```
 
-- One run is one audit folder: `~/.harness/audit/<run_id>/` (`runner.json`, `gate.json`, `events.jsonl`,
-  `claude-output.jsonl`). The hooks write into the same folder. The summary checks the hash chain.
+- One run is one audit folder: `~/.harness/audit/<run_id>/` (`runner.json`, `gate.json`, `events.jsonl`, and the
+  provider stream file: `claude-output.jsonl`, `codex-output.jsonl` or `opencode-output.jsonl`). The hooks or guard
+  write into the same folder. The summary checks the hash chain.
 - GitHub access uses `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`. The agent never gets a token (P4).
-- The headless agent runs with `--permission-mode bypassPermissions`, as in CI. The hooks still block writes
-  outside the role's outputs, `gh`, push, merge and secret reads.
+- The headless agent runs unattended with its provider's own mode (`claude`: `--permission-mode bypassPermissions`;
+  `codex`: `--sandbox`; `opencode`: `--auto`). The hooks or guard still block writes outside the role's outputs,
+  `gh`, push, merge and secret reads.
 
 Exit codes: `0` done, `1` not ready or needs a human, `2` usage or setup error.
 
@@ -251,10 +290,11 @@ It stops only when every step is done, a run needs a human or fails, a step is b
 GitHub does not answer `unknown_retries` times. It creates the progress file when it is missing and does not wait for
 it. Ctrl-C stops it, and the same command continues, because the state is read from GitHub. One watcher runs for each
 PBI. Options: `--once` (one action), `--poll S`, `--no-respond`, `--dry-run` (print the plan and the commands). When every step is done it also sets the issue to Done (`harness complete --pbi N` does the same by hand).
-`harness orchestrate --pbi N --chat` opens the `orchestrator` agent in Claude (the plugin comes from your checkout;
-plain `claude --agent sdlc-harness:orchestrator` works only after `claude plugin install sdlc-harness@sdlc-harness
---scope project`). The agent runs what `harness plan` printed, one command at a time, and stops when a person must
-act. Use the chat for questions and one-off steps. It never merges. The decision stays in code.
+`harness orchestrate --pbi N --chat` opens the `orchestrator` agent in the configured provider CLI (Claude by
+default; for Claude the plugin comes from your checkout, and plain `claude --agent sdlc-harness:orchestrator` works
+only after `claude plugin install sdlc-harness@sdlc-harness --scope project`). The agent runs what `harness plan`
+printed, one command at a time, and stops when a person must act. Use the chat for questions and one-off steps. It
+never merges. The decision stays in code.
 
 **Progress file (`specs/<pbi>/progress.md`).** When a PBI becomes ready, the CI route step (or `harness init --pbi N`)
 opens a small PR that adds this file. It has one row for each role and dev task (state, PR, artifact) and a
@@ -303,12 +343,21 @@ Without `HARNESS_ROLE` (a human session), the hooks only log and block merges, f
 pushes, secret reads and audit-folder access. Use `harness run` for a role step: a bare
 `claude --agent sdlc-harness:<role>` has no prompt and no run context.
 
+The same command works on the other providers: `harness run --role po --pbi 1 --provider codex` or
+`--provider opencode` (configure the provider and model table first). Codex uses its sandbox; OpenCode generates an
+isolated config folder with the role agent and guard plugin, so personal skills, MCP servers and `~/AGENTS.md` do
+not enter the run. `harness respond`, `harness orchestrate --chat` and CI take `--provider` / `provider` too.
+
 ## Set up an organization (plan section 5.1)
 
 1. Create the GitHub App with the permissions in section 5.1. Install it on the issue, specs, code **and harness**
    repos (the workflows clone the harness with it).
-2. Add org secrets `HARNESS_APP_ID`, `HARNESS_APP_PRIVATE_KEY`, `ANTHROPIC_API_KEY`.
-   Set the private keys from the `.pem` file, not by pasting into the web form. A pasted key often loses its
+2. Add org secrets `HARNESS_APP_ID`, `HARNESS_APP_PRIVATE_KEY` and the API key of the configured provider:
+   `ANTHROPIC_API_KEY` for Claude (default) or OpenCode on Anthropic, `OPENAI_API_KEY` for Codex or OpenCode on
+   OpenAI, `OPENROUTER_API_KEY` for OpenCode through OpenRouter. Set `provider:` in `harness-overrides.yaml`, or
+   pass `with: provider: codex` (or `opencode`) to `run-role.yml`. Only the matching provider key is passed to the
+   agent step; GitHub tokens never are. Set the private keys from the `.pem` file, not by pasting into the web form.
+   A pasted key often loses its
    line breaks, and every run then stops with `Invalid keyData`:
    ```
    gh secret set HARNESS_APP_PRIVATE_KEY --org <org> --visibility selected --repos <specs>,<code> < harness-app.pem
@@ -343,7 +392,7 @@ If the issue repo is not the specs repo, send `repository_dispatch` type `harnes
 | Artifacts pass their validators, 3 tries, then `needs-human` | Stop hook; `finish` step; `validate.yml` |
 | Front matter facts (`upstream`, `status`, `decisions` defaults) | Written by the harness (`gate.py stamp`), not the agent |
 | Humans merge | Rulesets; the App is not a bypass actor |
-| Sees only the harness: no personal settings, skills, MCP servers or connectors, no `~/AGENTS.md`; uses the harness skills (`Skill` tool) | `harness` starts `claude` with `--setting-sources project,local --strict-mcp-config`; the same in CI |
+| Sees only the harness: no personal settings, skills, MCP servers or connectors, no `~/AGENTS.md`; uses the harness skills | Claude: `--setting-sources project,local --strict-mcp-config`; Codex: `--ignore-user-config` + sandbox; OpenCode: isolated `HOME`/`XDG_CONFIG_HOME` + generated guard plugin. Prompt embeds role body and skills index for non-Claude providers |
 
 ## Status
 

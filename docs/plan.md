@@ -824,7 +824,7 @@ agent ─▶ hooks ─▶ $RUNNER_TEMP/audit/<run_id>/     ─▶  audit-publish
 
 | # | Decision | Choice | Status |
 |---|---|---|---|
-| D1 | Runner | GitHub Actions + Claude Code headless | **Decided** |
+| D1 | Runner | GitHub Actions + agent CLI headless (Claude Code by default, D30) | **Decided** |
 | D2 | Trigger | Merge triggers the next role, through the entry gate | **Decided** |
 | D3 | Where specs live | Separate specs repo | **Decided** |
 | D4 | QE timing | QE also writes the test spec before Dev | **Decided** |
@@ -853,6 +853,7 @@ agent ─▶ hooks ─▶ $RUNNER_TEMP/audit/<run_id>/     ─▶  audit-publish
 | D27 | GitHub auth in CI | A. GitHub App, short-lived tokens. B. Personal access token. | A. The Project is owned by `<org>`, so an App can reach it. |
 | D28 | Audit sink | A. Git repo `<org>/<audit_repo>`. B. Object storage with object lock. | A. Move to B when size or volume needs it. |
 | D29 | Audit retention | A. Keep forever. B. Delete after N days. | A. Evaluation needs the history. |
+| D30 | Agent CLI | Provider interface in `harness/providers`: Claude Code (default), Codex, OpenCode, or a configured `command`. `provider:` in config, `HARNESS_PROVIDER` or `--provider`; per-provider `models.map`. OpenCode gets the generated guard plugin, Codex uses its sandbox. | **Decided** |
 
 ---
 

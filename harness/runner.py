@@ -54,6 +54,8 @@ from harness import gitutil  # noqa: E402
 from harness import markdown as md  # noqa: E402
 from harness import orchestrate  # noqa: E402
 from harness import progress  # noqa: E402
+from harness import providers as hp  # noqa: E402
+from harness.providers.claude import ISOLATION_ARGS  # noqa: E402,F401  (kept for compatibility)
 from harness import review  # noqa: E402
 from harness import runner_stages as rs  # noqa: E402
 from harness import worktree as wt  # noqa: E402
@@ -88,6 +90,7 @@ class RunContext:
     return_branch: str | None = None   # in-place: the branch to switch the clone back to
     workflow: str | None = None        # the workflow of this PBI, chosen when the run starts (G74)
     rework: bool = False               # the rework round of the workflow's `rework:` step (G77)
+    provider: str = hp.DEFAULT_PROVIDER  # the agent CLI of this run: claude | codex | opencode | custom
 
     def save(self) -> None:
         Path(self.audit_dir).mkdir(parents=True, exist_ok=True)
@@ -192,6 +195,11 @@ def new_context(args) -> RunContext:
     rcfg = hc.role_cfg(cfg, role)  # unknown role: ConfigError
     if rcfg.get("per") == "task" and not args.task:
         raise UsageError(f"the {role} role runs per task: give --task (for example --task T-01)")
+    provider = hp.provider_name(cfg, getattr(args, "provider", None))
+    try:
+        hp.get_provider(cfg, provider)
+    except hp.ProviderError as exc:
+        raise UsageError(str(exc)) from exc
     rework = bool(getattr(args, "rework", False))
     if rework:
         rw = hc.workflow(cfg).get("rework")
@@ -214,13 +222,14 @@ def new_context(args) -> RunContext:
     ctx = RunContext(role=role, pbi=str(args.pbi), task=args.task or None,
                      pr_number=getattr(args, "pr_number", None) or None,
                      specs_dir=str(specs_dir), code_dir=str(code_dir) if code_dir else None,
-                     run_id=run_id, audit_dir=str(audit_dir.resolve()), model=rs.model_for(cfg, role),
+                     run_id=run_id, audit_dir=str(audit_dir.resolve()),
+                     model=rs.model_for(cfg, role, provider),
                      offline=bool(getattr(args, "offline", False)),
                      specs_clone=str(specs_dir), code_clone=str(code_dir) if code_dir else None,
-                     workflow=hc.workflow_name(cfg), rework=rework)
+                     workflow=hc.workflow_name(cfg), rework=rework, provider=provider)
     alog.init_run(audit_dir, run_id=run_id, role=role, pbi_id=ctx.pbi, task=ctx.task,
                   source="ci" if in_ci() else "local", harness_version=cfg.get("harness_version"),
-                  template_version=cfg.get("template_version"), model=ctx.model,
+                  template_version=cfg.get("template_version"), model=ctx.model, provider=provider,
                   repo=(cfg.get("repos") or {}).get("code" if hc.is_code_role(cfg, role) else "specs"),
                   repos=cfg.get("repos"))
     ctx.save()
@@ -446,6 +455,7 @@ def agent_env(ctx: RunContext, cfg: dict) -> dict:
         "HARNESS_HOME": str(HARNESS_HOME), "HARNESS_ROLE": ctx.role, "HARNESS_PBI": ctx.pbi,
         "HARNESS_TASK": ctx.task or "", "HARNESS_RUN_ID": ctx.run_id, "HARNESS_AUDIT_DIR": ctx.audit_dir,
         "HARNESS_SPECS_DIR": ctx.specs_dir, "HARNESS_BASE": f"origin/{base}",
+        "HARNESS_PROVIDER": ctx.provider,
     })
     if ctx.workflow:
         env["HARNESS_WORKFLOW"] = ctx.workflow   # the hooks and the gate of this run read the same workflow
@@ -455,6 +465,7 @@ def agent_env(ctx: RunContext, cfg: dict) -> dict:
 
 
 def claude_bin() -> str:
+    """Kept for callers of the Claude-only API. Providers resolve their own binary."""
     exe = os.environ.get("HARNESS_CLAUDE") or shutil.which("claude")
     if not exe:
         raise UsageError("the `claude` CLI is not on PATH. Install Claude Code first.")
@@ -467,103 +478,98 @@ def _short(value, n: int = 100) -> str:
 
 
 def _tool_target(inp: dict) -> str:
-    for key in ("file_path", "path", "pattern", "command", "skill", "url", "description"):
-        if inp.get(key):
-            return _short(inp[key], 90)
-    return ""
+    return hp.tool_target(inp)
 
 
 def live_line(rec: dict) -> str | None:
-    """One short line per interesting stream-json record, or None."""
-    kind = rec.get("type")
-    message = rec.get("message")   # G88: a `system` record can carry its message as a string
-    content = (message.get("content") if isinstance(message, dict) else None) or []
-    if kind == "assistant":
-        out = [f"  → {c.get('name')} {_tool_target(c.get('input') or {})}".rstrip()
-               for c in content if isinstance(c, dict) and c.get("type") == "tool_use"]
-        return "\n".join(out) or None
-    if kind == "user":
-        out = []
-        for c in content:
-            if isinstance(c, dict) and c.get("type") == "tool_result" and c.get("is_error"):
-                text = c.get("content")
-                if isinstance(text, list):
-                    text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
-                out.append(f"  ✗ {_short(text, 160)}")
-        return "\n".join(out) or None
-    if kind == "system" and rec.get("subtype") not in (None, "init"):
-        text = rec.get("message") or rec.get("content") or rec.get("text") or ""
-        return f"  · {rec.get('subtype')}: {_short(text, 140)}" if str(text).strip() else None  # G30
-    if kind == "result":
-        cost = rec.get("total_cost_usd")
-        return (f"  = agent finished: {rec.get('subtype')}, {rec.get('num_turns')} turns"
-                + (f", ${cost:.2f}" if isinstance(cost, (int, float)) else ""))
-    return None
+    """Claude stream-json live line (kept for compatibility; providers have their own)."""
+    from harness.providers.claude import live_line as claude_line
+    return claude_line(rec)
 
 
-# The agent session sees only the harness: no user settings (personal hooks, plugins, skills), no MCP
-# servers or claude.ai connectors, no ~/AGENTS.md. The same flags apply locally and in CI (G29).
-ISOLATION_ARGS = ["--setting-sources", "project,local",
-                  "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {}}),
-                  "--settings", json.dumps({"enabledPlugins": {"cc-plugin-agents-md@builtin": False}})]
+# The Claude Code isolation flags (G29). Kept for compatibility; the provider owns them now.
 
 
 def usage_limit(rec: dict) -> str | None:
-    """G92: the message of Claude Code when the account has no usage left, else None."""
-    if rec.get("api_error") != "usage_limit_reached":
-        return None
-    return str((rec.get("api_error_params") or {}).get("plan_limit_line") or "usage limit reached")
+    """G92: Claude Code's usage-limit record (kept for compatibility)."""
+    from harness.providers.claude import usage_limit as claude_limit
+    return claude_limit(rec)
+
+
+def _provider(ctx: RunContext, cfg: dict) -> hp.AgentProvider:
+    try:
+        return hp.get_provider(cfg, ctx.provider)
+    except hp.ProviderError as exc:
+        raise UsageError(str(exc)) from exc
 
 
 def stage_agent(ctx: RunContext, interactive: bool = False) -> int:
     cfg = ctx.cfg()
-    work = ctx.step(cfg).work_dir
+    step = ctx.step(cfg)
+    work = step.work_dir
     stop = rs.review_stop(work) if ctx.pr_number else None
     if stop:  # a review run with nothing to answer (or at the round limit): no agent, no cost
         ctx.mark("agent", skipped=stop)
         say(f"agent: skipped ({stop})")
         return 0
     text = rs.prompt(ctx.role, ctx.pbi, ctx.task, work, rework=ctx.rework)
-    agent = hc.role_cfg(cfg, ctx.role).get("agent") or f"sdlc-harness:{ctx.role}"
-    base = [claude_bin(), "--plugin-dir", str(HARNESS_HOME), "--agent", agent,
-            "--model", ctx.model, *ISOLATION_ARGS]
+    rcfg = hc.role_cfg(cfg, ctx.role)
+    agent = rcfg.get("agent") or f"sdlc-harness:{ctx.role}"
+    short = str(agent).split(":")[-1]
+    prov = _provider(ctx, cfg)
+    req = hp.AgentRequest(
+        role=ctx.role, short_role=short, agent=agent, model=ctx.model, prompt=text,
+        role_body=hp.role_body(agent), work_dir=work, audit_dir=Path(ctx.audit_dir),
+        interactive=interactive,
+        network_allow=[str(h) for h in (rcfg.get("network_allow") or [])],
+    )
+    try:
+        inv = prov.invocation(req)
+    except hp.ProviderError as exc:
+        raise UsageError(str(exc)) from exc
     env = agent_env(ctx, cfg)
+    env.update(inv.env)
     limited = None
     alog.append(Path(ctx.audit_dir), {"event": "agent_started", "role": ctx.role, "pbi_id": ctx.pbi,
-                                      "step": "agent", "result": "interactive" if interactive else "headless"})
-    say(f"agent: {agent} ({ctx.model}) in {work}")
+                                      "step": "agent", "result": "interactive" if interactive else "headless",
+                                      "detail": prov.name})
+    say(f"agent: {agent} ({ctx.model}) via {prov.display_name} in {work}")
     say(f"prompt: {text}")
     if interactive:
-        say("Interactive session: the prompt is sent for you. Exit Claude (/exit) when the agent is done.\n")
-        code = subprocess.run(base + ["--permission-mode", "acceptEdits", text], cwd=work, env=env).returncode
+        say(f"Interactive session: the prompt is sent for you. Exit {prov.display_name} when the agent is done.\n")
     else:
         say("Headless run. The hooks guard paths, gh, push and secrets. Live log:\n")
-        out_path = Path(ctx.audit_dir) / "claude-output.jsonl"
-        cmd = base + ["-p", text, "--permission-mode", "bypassPermissions",
-                      "--output-format", "stream-json", "--verbose"]
-        with open(out_path, "w", encoding="utf-8") as out, \
-                subprocess.Popen(cmd, cwd=work, env=env, stdout=subprocess.PIPE, text=True) as proc:
-            for line in proc.stdout:  # type: ignore[union-attr]
-                out.write(line)
-                out.flush()
-                try:
-                    rec = json.loads(line)
-                except ValueError:
-                    rec, shown = None, None
-                if isinstance(rec, dict):
-                    limited = usage_limit(rec) or limited
-                    shown = live_line(rec)
-                if shown:
-                    say(shown)
-            code = proc.wait()
+        out_path = Path(ctx.audit_dir) / inv.output_name
+    try:
+        if interactive:
+            code = subprocess.run(inv.argv, cwd=work, env=env).returncode
+        else:
+            with open(out_path, "w", encoding="utf-8") as out, \
+                    subprocess.Popen(inv.argv, cwd=work, env=env, stdout=subprocess.PIPE, text=True) as proc:
+                for line in proc.stdout:  # type: ignore[union-attr]
+                    out.write(line)
+                    out.flush()
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        rec, shown = None, None
+                    if isinstance(rec, dict):
+                        limited = prov.usage_limit(rec) or limited
+                        shown = prov.live_line(rec)
+                    if shown:
+                        say(shown)
+                code = proc.wait()
+    finally:
+        prov.cleanup(req)
     if limited:
-        ctx.mark("agent", exit_code=code, interactive=interactive, outcome="usage_limit")
+        ctx.mark("agent", exit_code=code, interactive=interactive, outcome="usage_limit",
+                 provider=prov.name, output=inv.output_name)
         raise UsageError(f"the agent did not finish: {limited}. Nothing is wrong with the step. "
                          "Run the same command again after the limit resets")
     state_file = Path(ctx.audit_dir) / "state.json"
     state = json.loads(state_file.read_text()) if state_file.is_file() else {}
     ctx.mark("agent", exit_code=code, interactive=interactive, tries=state.get("tries", 0),
-             outcome=state.get("outcome"))
+             outcome=state.get("outcome"), provider=prov.name, output=inv.output_name)
     say(f"\nagent: exit {code}" + (f", validator tries {state['tries']}" if state.get("tries") else "")
         + (f", outcome {state['outcome']}" if state.get("outcome") else ""))
     return code
@@ -848,11 +854,31 @@ def cmd_merge(args) -> int:
     return EXIT_OK if merged else EXIT_STOP
 
 
-def orchestrator_argv(pbi: str) -> list[str]:
-    """`claude` with the harness plugin loaded from this checkout, so the agent is found without an install
-    and its version is the version of the harness that runs (G61)."""
-    return [claude_bin(), "--plugin-dir", str(HARNESS_HOME), "--agent", "sdlc-harness:orchestrator",
-            f"Continue PBI {pbi}. Use the orchestrate skill."]
+def _orchestrator_invocation(pbi: str, specs_dir: str | Path | None = None,
+                             provider: str | None = None) -> tuple[hp.AgentProvider, hp.AgentRequest, hp.AgentInvocation]:
+    cfg = hc.load_config(specs_dir) if specs_dir else hc.load_config(None)
+    name = hp.provider_name(cfg, provider)
+    try:
+        prov = hp.get_provider(cfg, name)
+        req = hp.AgentRequest(
+            role="orchestrator", short_role="orchestrator", agent="sdlc-harness:orchestrator",
+            model=rs.model_for(cfg, "orchestrator", name),
+            prompt=f"Continue PBI {pbi}. Use the orchestrate skill.",
+            role_body=hp.role_body("orchestrator"),
+            work_dir=Path(specs_dir or ".").resolve(),
+            audit_dir=Path.home() / ".harness" / "providers" / "orchestrator",
+            interactive=True,
+        )
+        return prov, req, prov.invocation(req)
+    except hp.ProviderError as exc:
+        raise UsageError(str(exc)) from exc
+
+
+def orchestrator_argv(pbi: str, specs_dir: str | Path | None = None, provider: str | None = None) -> list[str]:
+    """The configured provider CLI with the `orchestrator` agent (G61: no install; the version is this checkout's)."""
+    prov, req, inv = _orchestrator_invocation(pbi, specs_dir, provider)
+    prov.cleanup(req)
+    return inv.argv
 
 
 def _step_argv(kind: str, item: dict, specs_dir: Path) -> list[str]:
@@ -928,12 +954,15 @@ def cmd_orchestrate(args) -> int:
     pbi = str(args.pbi)
     cfg = pbi_cfg(cfg, pbi, specs_dir)
     if args.chat:
-        argv = orchestrator_argv(pbi)
-        if args.dry_run:
-            say(f"(in {specs_dir}) " + " ".join(shlex.quote(a) for a in argv))
-            return EXIT_OK
-        os.chdir(specs_dir)
-        os.execvp(argv[0], argv)
+        prov, req, inv = _orchestrator_invocation(pbi, specs_dir, getattr(args, "provider", None))
+        try:
+            if args.dry_run:
+                say(f"(in {specs_dir}) " + " ".join(shlex.quote(a) for a in inv.argv))
+                return EXIT_OK
+            env = {**os.environ, **inv.env, "HARNESS_PROVIDER": prov.name}
+            return subprocess.run(inv.argv, cwd=specs_dir, env=env).returncode
+        finally:
+            prov.cleanup(req)
     oc = hc.orchestrator_cfg(cfg)
     poll = args.poll or oc["poll_seconds"]
     respond = oc["respond_to_comments"] and not args.no_respond
@@ -1231,12 +1260,15 @@ def build_parser() -> argparse.ArgumentParser:
                                  "tasks for the open findings of the demo (G77)")
             sp.add_argument("--pr-number", help="review run: answer the open comments on this PR")
             sp.add_argument("--code-dir", help="code repo folder (default: ../<code repo name>)")
+            sp.add_argument("--provider", metavar="NAME",
+                            help="agent CLI of this run: claude | codex | opencode | a key of `providers` "
+                                 "(default: `provider:` in harness.yaml, then HARNESS_PROVIDER)")
             sp.add_argument("--offline", action="store_true",
                             help="no GitHub: E3/E7/E8 SKIPPED, no labels or status")
         return sp
 
     sp = step_args(sub.add_parser("run", help="gate → prepare → agent → finish"), new=True)
-    sp.add_argument("--interactive", action="store_true", help="open a Claude session instead of headless")
+    sp.add_argument("--interactive", action="store_true", help="open an interactive agent session instead of headless")
     sp.add_argument("--no-pr", action="store_true", help="stop after the local commit")
     gate_args(sp)
     sp.set_defaults(fn=cmd_run)
@@ -1248,6 +1280,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--code-dir")
     sp.add_argument("--run-id")
     sp.add_argument("--interactive", action="store_true")
+    sp.add_argument("--provider", metavar="NAME", help="agent CLI of this run (default: provider in harness.yaml)")
     sp.add_argument("--no-pr", action="store_true", help="commit only: no push, no replies posted")
     gate_args(sp)
     sp.set_defaults(fn=cmd_respond)
@@ -1306,11 +1339,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo", default=".")
     sp.add_argument("--pbi")
     sp.add_argument("--project", action="store_true", help="run the project workflow (brief, architecture)")
-    sp.add_argument("--chat", action="store_true", help="open the orchestrator agent in Claude instead of the loop")
+    sp.add_argument("--chat", action="store_true", help="open the orchestrator agent in the provider CLI instead of the loop")
+    sp.add_argument("--provider", metavar="NAME", help="agent CLI for --chat (default: provider in harness.yaml)")
     sp.add_argument("--poll", type=int, default=0, metavar="SECONDS", help="seconds between checks while a PR waits")
     sp.add_argument("--once", action="store_true", help="do one action, then stop")
     sp.add_argument("--no-respond", action="store_true", help="do not answer review comments")
-    sp.add_argument("--dry-run", action="store_true", help="print what would run (or the Claude command with --chat)")
+    sp.add_argument("--dry-run", action="store_true", help="print what would run (or the agent command with --chat)")
     sp.add_argument("--rerun", action="append", metavar="STEP",
                     help="run a done step once more although its output is approved, after a person fixed "
                          "something outside the repo (for example --rerun deploy; G94)")

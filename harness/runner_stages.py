@@ -207,10 +207,10 @@ def gh_output(key: str, value: str) -> None:
             fh.write(f"{key}={value}\n")
 
 
-def model_for(cfg: dict, role: str) -> str:
-    models = cfg.get("models") or {}
-    key = ((cfg.get("roles") or {}).get(role) or {}).get("model") or models.get("default", "standard")
-    return (models.get("map") or {}).get(key, key)
+def model_for(cfg: dict, role: str, provider: str | None = None) -> str:
+    """Model id for a role with the given provider (default: the configured one)."""
+    from harness.providers import model_for as provider_model_for
+    return provider_model_for(cfg, role, provider)
 
 
 # ---------------------------------------------------------------- waiting (entry gate failed)
@@ -392,28 +392,48 @@ def rework_problems(step: Step, wd: Path) -> list[str]:
     return problems
 
 
+def output_name(step: Step) -> str:
+    """The agent stream file of this run (runner.json holds the provider; older runs are Claude)."""
+    from harness import providers as hp
+    provider = hp.DEFAULT_PROVIDER
+    if step.audit_dir and (step.audit_dir / "runner.json").is_file():
+        try:
+            provider = json.loads((step.audit_dir / "runner.json").read_text(encoding="utf-8")).get("provider") or provider
+        except (OSError, ValueError):
+            pass
+    try:
+        return hp.get_provider(step.cfg, provider).output_name()
+    except hp.ProviderError:
+        return "claude-output.jsonl"
+
+
 def record_cost(step: Step) -> dict | None:
     if not step.audit_dir:
         return None
-    out = step.audit_dir / "claude-output.jsonl"
+    out = step.audit_dir / output_name(step)
     if not out.is_file():
         return None
-    result = None
+    from harness import providers as hp
+    records = []
     for line in out.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             rec = json.loads(line)
         except ValueError:
             continue
-        if rec.get("type") == "result":
-            result = rec
-    if not result:
+        if isinstance(rec, dict):
+            records.append(rec)
+    try:
+        provider = hp.DEFAULT_PROVIDER
+        if (step.audit_dir / "runner.json").is_file():
+            provider = json.loads((step.audit_dir / "runner.json").read_text(encoding="utf-8")).get("provider") or provider
+        summary = hp.get_provider(step.cfg, provider).cost(records)
+    except (hp.ProviderError, ValueError):
+        summary = None
+    if not summary:
         return None
-    usage = result.get("usage") or {}
-    tokens = sum(int(usage.get(k) or 0) for k in ("input_tokens", "output_tokens",
-                                                  "cache_creation_input_tokens", "cache_read_input_tokens"))
-    step.audit("run_cost", step="finish", tokens=tokens, cost=result.get("total_cost_usd"),
-               result=result.get("subtype"))
-    return {"tokens": tokens, "cost": result.get("total_cost_usd")}
+    step.audit("run_cost", step="finish", tokens=summary["tokens"], cost=summary.get("cost"),
+               result=summary.get("result"))
+    return {"tokens": summary["tokens"], "cost": summary.get("cost")}
 
 
 def needs_human(step: Step, reason: str) -> dict:
