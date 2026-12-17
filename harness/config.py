@@ -627,4 +627,6 @@ def check_config(cfg: dict) -> list[str]:
     agent_runs = (cfg.get("runner") or {}).get("agent_runs", AGENT_RUNS_OPTIONS[0])
     if agent_runs not in AGENT_RUNS_OPTIONS:
         errors.append(f"runner.agent_runs: '{agent_runs}' is not one of: {', '.join(AGENT_RUNS_OPTIONS)}")
+    from harness.providers import check_providers
+    errors += check_providers(cfg)
     return errors

@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from harness import config as hc  # noqa: E402
 from harness import gitutil  # noqa: E402
+from harness import providers as hp  # noqa: E402
 from harness import runner_stages as rs  # noqa: E402
 from harness.gates import ops  # noqa: E402
 from harness.runner_stages import BOT_EMAIL, BOT_NAME, run_git  # noqa: E402,F401
@@ -62,6 +63,7 @@ def cmd_config(args) -> int:
         "code_branch": repos.get("code_default_branch", "develop"),
         "needs_code": str(hc.needs_code(cfg, args.role)).lower(),
         "model": rs.model_for(cfg, args.role),
+        "provider": hp.provider_name(cfg),
         "audit_owner": audit_repo.split("/")[0] if "/" in audit_repo else "",
         "audit_name": audit_repo.split("/")[-1] if "/" in audit_repo else "",
         "work": "code" if hc.is_code_role(cfg, args.role) else "specs",

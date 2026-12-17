@@ -5,6 +5,8 @@ import base64
 import re
 from pathlib import Path
 
+import yaml
+
 from harness.gates.github_client import GitHub, GitHubError
 
 # `uses: <owner>/<repo>/.github/workflows/<file>.yml@<ref>`: a call to a reusable harness workflow
@@ -120,10 +122,37 @@ def run(cfg: dict, gh: GitHub | None, specs_dir: Path | None = None) -> list[tup
     return rows
 
 
+def _required_secrets(text: str) -> set[str] | None:
+    """Required `on.workflow_call.secrets` of a reusable workflow, or None when the text does not
+    declare them (then every `secrets.NAME` is treated as needed, as before). Optional provider
+    API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ...) are not missing for the default setup."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    on = data.get("on", data.get(True))  # YAML 1.1 parses an unquoted `on:` as True
+    wc = on.get("workflow_call") if isinstance(on, dict) else None
+    if not isinstance(wc, dict):
+        return None
+    secrets = wc.get("secrets")
+    if not isinstance(secrets, dict):
+        return set()
+    return {str(name) for name, conf in secrets.items()
+            if not isinstance(conf, dict) or conf.get("required", True)}
+
+
 def needed_secrets(gh: GitHub, texts: list[str]) -> set[str]:
     """Secrets these workflow files use, also through the harness workflows they call
     (`secrets: inherit` passes the caller's secrets on)."""
-    out = {m.group("name") for t in texts for m in SECRET_RE.finditer(t)}
+    def names(t: str) -> set[str]:
+        declared = _required_secrets(t)
+        return declared if declared is not None else {m.group("name") for m in SECRET_RE.finditer(t)}
+
+    out = set()
+    for t in texts:
+        out |= names(t)
     for t in texts:
         for m in USES_RE.finditer(t):
             try:
@@ -131,7 +160,7 @@ def needed_secrets(gh: GitHub, texts: list[str]) -> set[str]:
             except GitHubError:
                 continue  # workflow_access reports a missing ref
             body = base64.b64decode(f.get("content") or "").decode("utf-8", "replace")
-            out |= {s.group("name") for s in SECRET_RE.finditer(body)}
+            out |= names(body)
     return out - {"GITHUB_TOKEN"}
 
 

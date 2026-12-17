@@ -1,7 +1,37 @@
 # Harness defaults. A consumer repo overrides values in harness-overrides.yaml.
 # Merge rule: maps merge key by key, lists and scalars are replaced.
-harness_version: 1.23.0
+harness_version: 1.24.0
 template_version: 1.1.0
+
+provider: claude                     # agent CLI: claude | codex | opencode | a key of `providers` (a custom CLI)
+                                     # HARNESS_PROVIDER or `harness run --provider NAME` beats this for one run
+providers:                           # per-provider CLI settings. The harness still owns gates, git, PRs and audit
+  claude:
+    binary: claude                   # or HARNESS_CLAUDE: path or name of the CLI
+    binary_env: HARNESS_CLAUDE
+    output: claude-output.jsonl      # the agent stream kept in the run's audit folder
+    args: []                         # extra CLI arguments before the prompt
+  codex:
+    binary: codex                    # or HARNESS_CODEX; install: npm install -g @openai/codex
+    binary_env: HARNESS_CODEX
+    output: codex-output.jsonl
+    sandbox: workspace-write         # read-only | workspace-write | danger-full-access (Codex has no hooks:
+                                     # the sandbox is its guard; workspace-write needs no approval in exec)
+    ignore_user_config: true         # do not load ~/.codex/config.toml (personal MCP servers and settings)
+    args: []
+  opencode:
+    binary: opencode                 # or HARNESS_OPENCODE; install: npm install -g @opencode/cli
+    binary_env: HARNESS_OPENCODE
+    output: opencode-output.jsonl
+    agent: "harness-{role}"          # generated role agent in an isolated OpenCode config folder
+    isolated_config: true            # XDG_CONFIG_HOME points at a temp folder (copies your opencode.json)
+    args: []
+  # Any other agent CLI: add a key and use it as `provider:` (see harness/providers/custom.py)
+  # myllm:
+  #   command: ["myllm", "run", "--model", "{model}", "{prompt}"]
+  #   interactive_command: ["myllm", "chat", "--model", "{model}", "{prompt}"]
+  #   stream: jsonl                  # jsonl (default) | text
+  #   output: myllm-output.jsonl
 
 pbi:
   adapter: github                    # github | jira | azuredevops
@@ -44,7 +74,7 @@ auth:
     private_key_secret: HARNESS_APP_PRIVATE_KEY
 
 runner:
-  type: github-actions               # Claude Code headless mode
+  type: github-actions               # headless role run (Claude Code, Codex or OpenCode; see `provider`)
   trigger: on-merge
   retry_limit: 3
   stuck_hours: 24                    # E3 / E5 failure older than this: needs-human
@@ -72,9 +102,16 @@ orchestrator:                        # `harness orchestrate --pbi N`: runs the w
 models:
   default: standard
   solution_architect: strong
-  map:
-    standard: claude-sonnet-5-5
-    strong: claude-opus-5-5
+  map:                               # model id per provider and role tier (flat `standard: id` also works)
+    claude:
+      standard: claude-sonnet-5-5
+      strong: claude-opus-5-5
+    codex:
+      standard: gpt-5-codex
+      strong: gpt-5
+    opencode:
+      standard: anthropic/claude-sonnet-4-5
+      strong: anthropic/claude-opus-4-1
 
 network:
   allow:                             # hosts the agent may reach (P4)

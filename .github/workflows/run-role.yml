@@ -37,6 +37,10 @@ on:
         description: Optional shell command to install the code toolchain (dotnet, node)
         type: string
         default: ""
+      provider:
+        description: Optional agent CLI override (claude | codex | opencode | a key of providers). Default is `provider` in harness.yaml.
+        type: string
+        default: ""
     secrets:
       HARNESS_APP_ID:
         required: true
@@ -47,13 +51,18 @@ on:
       HARNESS_AUDIT_APP_PRIVATE_KEY:
         required: true
       ANTHROPIC_API_KEY:
-        required: true
+        required: false
+      OPENAI_API_KEY:
+        required: false
+      OPENROUTER_API_KEY:
+        required: false
 
 permissions:
   contents: read
 
 env:
   RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.role }}${{ inputs.task != '' && format('-{0}', inputs.task) || '' }}
+  HARNESS_PROVIDER: ${{ inputs.provider }}
 
 jobs:
   gate:
@@ -222,12 +231,20 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install Claude Code
-        run: npm install --global --silent @anthropic-ai/claude-code
+      - name: Install the agent CLI
+        run: |
+          case "${{ steps.cfg.outputs.provider }}" in
+            claude) npm install --global --silent @anthropic-ai/claude-code ;;
+            codex) npm install --global --silent @openai/codex ;;
+            opencode) npm install --global --silent @opencode/cli ;;
+            *) echo "provider ${{ steps.cfg.outputs.provider }}: no default installer; put its CLI on PATH in setup_command or command" ;;
+          esac
 
       - name: Run the role agent (no GitHub token in this step, P4)
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ steps.cfg.outputs.provider != 'codex' && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ steps.cfg.outputs.provider != 'claude' && secrets.OPENAI_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ steps.cfg.outputs.provider == 'opencode' && secrets.OPENROUTER_API_KEY || '' }}
         run: python "$HARNESS_HOME/harness/runner.py" agent
 
       - name: Finish (final exit gate, commit, push, PR or review replies, status)
