@@ -102,13 +102,27 @@ def rework_state(cfg: dict, plan_text: str | None, demo_text: str | None) -> dic
             "max_rounds": rw["max_rounds"], "findings": [f["id"] for f in open_findings(demo_text)]}
 
 
-def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd, read_spec=None) -> dict:
+def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd, read_spec=None,
+         rerun=()) -> dict:
     wf = hc.workflow(cfg)
+    live_rows = rows
+    forced: set[tuple[str, str | None]] = set()
+    if rerun:   # G94: a person fixed something outside the repo: run that done step again once
+        wanted = {str(x) for x in rerun}
+        rows = [dict(r) for r in rows]
+        for r in rows:
+            if r["role"] in wanted and progress.state_of(r)[0] == "done":
+                r["gate"] = "READY"
+                forced.add((r["role"], r.get("task")))
     in_review = [r for r in rows if progress.state_of(r)[0] == "in review"]
     ready = [r for r in rows if progress.state_of(r)[0] == "ready"]
     slots = max(0, wf["max_parallel"] - len(in_review))
-    nxt = [{"step": step_name(cfg, r), "role": r["role"], "task": r.get("task"), "command": run_cmd(pbi, r)}
-           for r in ready[:slots]]
+    nxt = []
+    for r in ready[:slots]:
+        item = {"step": step_name(cfg, r), "role": r["role"], "task": r.get("task"), "command": run_cmd(pbi, r)}
+        if (r["role"], r.get("task")) in forced:
+            item["rerun"] = True
+        nxt.append(item)
     waiting = []
     for r in in_review:
         n = progress.state_of(r)[1]
@@ -120,7 +134,7 @@ def plan(cfg: dict, pbi, rows: list[dict], record_text: str | None, run_cmd, rea
                         else "review and merge the PR", "detail": n})
     record = read_record(record_text)
     drift = []
-    for r in rows:
+    for r in live_rows:
         name, live = step_name(cfg, r), progress.state_of(r)[0]
         if record and name in record and record[name] != live and not (record[name] == "in review" and live == "done"):
             drift.append({"step": name, "recorded": record[name], "live": live})
@@ -168,7 +182,8 @@ def render(p: dict) -> str:
         rw = p.get("rework_round") or {}
         tail = {"needed": f"The TL plans rework round {rw.get('round')} for {', '.join(rw.get('findings') or [])}.",
                 "added": "The round is in plan.md. The steps after plan.md are marked stale, then they run again.",
-                "exhausted": f"{rw.get('max_rounds')} rework rounds are used. A person decides."}.get(
+                "exhausted": f"{rw.get('max_rounds')} rework rounds are used. A person decides (after a fix "
+                             f"outside the repo: harness plan --pbi {p['pbi']} --rerun STEP)."}.get(
             rw.get("state"), "Log the follow-up tasks (bugs and new requirements) in the specs, then run the steps again.")
         lines.append(f"rework needed: {r['file']} has {r['field']} = {r['value']}, the PBI needs {r['wanted']}. {tail}")
     if p["progress_file"] == "missing":
@@ -255,7 +270,8 @@ def watch(get_plan, run, *, sleep=time.sleep, out=print, poll: int = 60, respond
             r = p["rework"][0]
             rw = p.get("rework_round") or {}
             why = (f"{rw['max_rounds']} rework rounds are used (G77). A person decides: add tasks or requirements "
-                   "by hand, or accept the findings" if rw.get("state") == "exhausted" else
+                   "by hand, accept the findings, or rerun a step after a fix outside the repo "
+                   f"(--rerun STEP)" if rw.get("state") == "exhausted" else
                    "The demo found bugs or missing requirements, and this workflow has no `rework:` step. "
                    "Add the follow-up tasks")
             out(f"stop: every step is merged, but {r['file']} has {r['field']} = {r['value']} (need {r['wanted']}). "

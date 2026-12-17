@@ -393,6 +393,18 @@ def test_a_rerun_of_a_stale_step_with_an_open_pr_is_in_review(env, merge_role, m
     assert po["status"] == "stale" and po["gate"] == "in review"
 
 
+def test_an_open_pr_on_an_approved_artifact_is_in_review(env, merge_role, monkeypatch):
+    """G94: a rerun of a done step updates an approved artifact; wait for its PR instead of calling it done."""
+    merge_role(env["repo"], "requirements")
+    git(env["repo"], "push", "-q", "origin", "main")
+    git(env["repo"], "fetch", "-q", "origin")
+    monkeypatch.setattr(runner, "_pr_state", lambda gh, repo, branch: "#9 open")
+    monkeypatch.setattr(runner, "_to_answer", lambda *a, **k: 0)
+    rows = runner.pbi_status(argparse.Namespace(pbi=PBI, repo=str(env["repo"]), offline=True, code_dir=None))
+    po = next(r for r in rows if r["role"] == "requirements")
+    assert po["status"] == "approved" and po["gate"] == "in review"
+
+
 # ---------------------------------------------------------------- progress file (G56)
 
 def test_init_opens_a_pr_with_the_progress_file(env):
