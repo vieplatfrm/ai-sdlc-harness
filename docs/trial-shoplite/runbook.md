@@ -54,6 +54,14 @@ Fill in one block per run.
 - Manual steps I had to invent (→ gaps.md):
 - Artifact quality:
 
+### PBI 57 / BA (offline, local)
+- Command: `PYTHONPATH=<harness> python3 -m harness.runner run --role requirements --pbi 57 --offline --no-pr` from the spec clone. Run 20261224T104846Z-requirements-pbi57, committed on `spec/57/requirements` in `~/.harness/work/`, not pushed.
+- Gate result: `PASS (partial)`. Before the G96 fix, E1 passed while PBI 57 depends on P-01 (PBI #55), which is open.
+- Hooks seen / blocked: none.
+- Validator findings and retries: `gherkin: L156 scenario has no 'When' step`. The agent fixed it itself in the same session.
+- Manual steps I had to invent (→ gaps.md): offline run still wrote to GitHub (G95). Open decision.
+- Artifact quality: not reviewed by a person yet.
+
 ## CI pass
 1. GitHub App + secrets + rulesets (plan §5.1)
 2. `ci.yml` `plugin-smoke` is green
