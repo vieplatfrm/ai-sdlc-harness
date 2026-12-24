@@ -187,3 +187,26 @@ def test_a_demo_that_ci_marked_stale_does_not_start_another_round(cfg):
     plan_text = "### Round 5 (demo ac53c5f)\n"
     assert orch.rework_state(view, plan_text, demo)["state"] == "stale"
     assert orch.rework_state(view, plan_text, demo.replace("stale", "approved"))["state"] != "stale"
+
+
+def test_a_done_step_can_run_once_more_with_rerun(cfg):
+    """G94: after a person fixes the host, deploy runs again although deployment.md is approved."""
+    rows = rows_done(cfg)
+    p = orch.plan(cfg, "2", rows, "x", lambda pbi, row: f"harness run --role {row['role']} --pbi {pbi}",
+                  read_spec=reader(PLAN), rerun=["deploy"])
+    assert p["done"] is False and p["drift"] == []
+    assert p["next"][0]["role"] == "deploy" and p["next"][0]["rerun"] is True
+    assert p["next"][0]["command"] == "harness run --role deploy --pbi 2"
+
+
+def test_rerun_does_not_force_a_step_that_is_already_in_review(cfg):
+    rows = rows_done(cfg)
+    next(r for r in rows if r["role"] == "deploy")["gate"] = "in review"
+    p = orch.plan(cfg, "2", rows, "x", lambda *_: "", read_spec=reader(PLAN), rerun=["deploy"])
+    assert p["next"] == [] and p["waiting"][0]["role"] == "deploy"
+
+
+def test_rerun_names_a_step_of_the_workflow(cfg):
+    assert runner.parse_rerun(cfg, ["deploy,demo"]) == ["deploy", "demo"]
+    with pytest.raises(runner.UsageError, match="not a step of workflow"):
+        runner.parse_rerun(cfg, ["nope"])

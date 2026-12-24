@@ -710,7 +710,13 @@ def pbi_status(args) -> list[dict]:
                         status = "bad front matter"
             pr = _pr_state(gh, repos.get("code") if code else repos.get("specs"), branch)
             if artifact != "-" and status != "stale":
-                gate = "done"
+                if pr.endswith("open"):   # G94: a rerun of a done step has a new PR: wait for its merge
+                    gate = "in review"
+                    n = _to_answer(cfg, gh, repos.get("specs"), pr.split()[0].lstrip("#"))
+                    if n:
+                        gate = f"in review: {n} to answer"
+                else:
+                    gate = "done"
             elif pr == UNKNOWN_PR and artifact == "-":  # G53: a merged task must not look ready
                 gate = "PR state not read (GitHub error): run again"
             elif pr.endswith("open") and status == "stale":
@@ -888,6 +894,19 @@ def _step_argv(kind: str, item: dict, specs_dir: Path) -> list[str]:
         (["--task", item["task"]] if item.get("task") else []) + (["--rework"] if item.get("rework") else [])
 
 
+def parse_rerun(cfg: dict, values) -> list[str]:
+    """G94: step ids named by --rerun (comma separated or repeated), checked against the workflow."""
+    names = []
+    for value in values or []:
+        names += [x.strip() for x in str(value).split(",") if x.strip()]
+    steps = [s["id"] for s in hc.workflow(cfg)["steps"]]
+    bad = [n for n in names if n not in steps]
+    if bad:
+        raise UsageError(f"--rerun: {', '.join(bad)} is not a step of workflow '{hc.workflow(cfg)['name']}'. "
+                         f"Steps: {', '.join(steps)}")
+    return names
+
+
 def apply_gate_flags(args) -> None:
     """--human-merge / --hold set the HITL gates for this process and the runs it starts (G79)."""
     mode = getattr(args, "human_merge", None)
@@ -948,6 +967,7 @@ def cmd_orchestrate(args) -> int:
     poll = args.poll or oc["poll_seconds"]
     respond = oc["respond_to_comments"] and not args.no_respond
     issues_made: list[bool] = []
+    pending_rerun = set(parse_rerun(cfg, getattr(args, "rerun", None)))
 
     def each(p: dict) -> None:
         """Project workflow: when the brief is merged, open the issues of its PBI table (once)."""
@@ -966,14 +986,22 @@ def cmd_orchestrate(args) -> int:
         record = gitutil.show(specs_dir, specs_ref(cfg, specs_dir, False), progress.path(pbi))
         ref = specs_ref(cfg, specs_dir, False)
         result = orchestrate.plan(cfg, pbi, rows, record, _run_cmd,
-                                  read_spec=lambda n: gitutil.show(specs_dir, ref, hc.spec_path(pbi, n)))
+                                  read_spec=lambda n: gitutil.show(specs_dir, ref, hc.spec_path(pbi, n)),
+                                  rerun=pending_rerun)
+        for name in list(pending_rerun):   # an open rerun PR (or an already ready step) is handled normally
+            row = next((r for r in rows if r["role"] == name), None)
+            if row is None or progress.state_of(row)[0] != "done":
+                pending_rerun.discard(name)
         for entry in result["next"]:
             entry["pbi"] = pbi
         return result
 
     def run(kind: str, item: dict) -> int:
         item = {**item, "pbi": pbi}
-        return subprocess.run(_step_argv(kind, item, specs_dir), cwd=specs_dir).returncode
+        code = subprocess.run(_step_argv(kind, item, specs_dir), cwd=specs_dir).returncode
+        if item.get("rerun"):
+            pending_rerun.discard(item["role"])
+        return code
 
     def init() -> None:
         init_args = argparse.Namespace(pbi=pbi, repo=str(specs_dir), offline=False, code_dir=None)
@@ -1057,7 +1085,8 @@ def cmd_plan(args) -> int:
     record = gitutil.show(specs_dir, specs_ref(cfg, specs_dir, args.offline), progress.path(args.pbi))
     ref = specs_ref(cfg, specs_dir, args.offline)
     result = orchestrate.plan(cfg, args.pbi, rows, record, _run_cmd,
-                              read_spec=lambda n: gitutil.show(specs_dir, ref, hc.spec_path(args.pbi, n)))
+                              read_spec=lambda n: gitutil.show(specs_dir, ref, hc.spec_path(args.pbi, n)),
+                              rerun=parse_rerun(cfg, getattr(args, "rerun", None)))
     say(json.dumps(result, indent=2) if args.json else orchestrate.render(result))
     return EXIT_OK if result["next"] or result["done"] else EXIT_STOP
 
@@ -1316,6 +1345,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--once", action="store_true", help="do one action, then stop")
     sp.add_argument("--no-respond", action="store_true", help="do not answer review comments")
     sp.add_argument("--dry-run", action="store_true", help="print what would run (or the agent command with --chat)")
+    sp.add_argument("--rerun", action="append", metavar="STEP",
+                    help="run a done step once more although its output is approved, after a person fixed "
+                         "something outside the repo (for example --rerun deploy; G94)")
     gate_args(sp)
     sp.set_defaults(fn=cmd_orchestrate)
 
@@ -1337,6 +1369,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--code-dir")
     sp.add_argument("--offline", action="store_true")
     sp.add_argument("--json", action="store_true")
+    sp.add_argument("--rerun", action="append", metavar="STEP",
+                    help="run a done step once more although its output is approved, after a person fixed "
+                         "something outside the repo (for example --rerun deploy; G94)")
     sp.set_defaults(fn=cmd_plan)
 
     sp = sub.add_parser("init", help="open the PR that adds the PBI progress file")
