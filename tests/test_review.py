@@ -176,7 +176,7 @@ print(json.dumps({{"type": "result", "subtype": "success", "num_turns": 2, "tota
 @pytest.fixture
 def pr(env, tmp_path, monkeypatch):  # noqa: F811
     """A BA PR on origin, a fake reviewer agent, and review data on the fake adapter."""
-    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"])]) == 0
     for p in env["audit"].glob("*"):  # only_run() then finds the review run
         shutil.rmtree(p)
     fake = tmp_path / "bin" / "claude-reviewer"
@@ -206,7 +206,7 @@ def pr(env, tmp_path, monkeypatch):  # noqa: F811
 
 
 def review_run(env):  # noqa: F811
-    return runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline",
+    return runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]),
                         "--pr-number", "9"])
 
 

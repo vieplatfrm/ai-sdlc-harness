@@ -76,8 +76,10 @@ class Step:
 # ---------------------------------------------------------------- helpers
 
 def adapter(cfg: dict):
-    from harness.adapters import get_adapter
-    return get_adapter(cfg)
+    """The PBI adapter of this run. An offline run (G95) reads the PBI and writes nothing to GitHub."""
+    from harness.adapters import OfflineAdapter, get_adapter
+    a = get_adapter(cfg)
+    return OfflineAdapter(a) if cfg.get("offline") else a
 
 
 def role_label(cfg: dict, role: str) -> str:
@@ -683,7 +685,7 @@ def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = 
     if bad:
         return needs_human(step, "P1: changes outside the role's outputs:\n- " + "\n- ".join(bad))
 
-    if not open_pr:
+    if not open_pr or step.cfg.get("offline"):   # G95: an offline run commits locally: no push, no PR
         step.audit("committed", step="finish", result=branch)
         return {"outcome": "committed", "branch": branch, "cost": cost}
 

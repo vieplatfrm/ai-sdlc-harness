@@ -80,7 +80,7 @@ def _open_handoff_on_main(env, to="requirements"):  # noqa: F811
 
 def test_a_role_must_answer_its_open_handoffs(env):  # noqa: F811
     _open_handoff_on_main(env)
-    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 1
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"])]) == 1
     ctx = only_run(env["audit"])
     argv = json.loads((Path(ctx.audit_dir) / "agent-argv.json").read_text())
     assert "H-01" in argv[argv.index("-p") + 1] and "handoff skill" in argv[argv.index("-p") + 1]
@@ -92,7 +92,7 @@ def test_answered_handoffs_are_closed_in_the_file(env, monkeypatch):  # noqa: F8
     _open_handoff_on_main(env)
     monkeypatch.setenv("FAKE_ANSWERS", json.dumps([{"id": "H-01", "action": "done",
                                                     "body": "The summary names the lock time now."}]))
-    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"]), "--offline"]) == 0
+    assert runner.main(["run", "--role", "requirements", "--pbi", PBI, "--repo", str(env["repo"])]) == 0
     text = git(env["origin"], "show", f"spec/{PBI}/requirements:{handoffs.path(PBI)}")
     assert "| H-01 | requirements | requirements | Name the lock time in the summary. | PR #8 r1 (ann) | done | " \
            "The summary names the lock time now. (BA) |" in text
