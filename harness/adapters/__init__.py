@@ -68,6 +68,27 @@ class NotBuiltYet(PbiAdapter):
     pr_review_data = reply_thread = comment_pr = set_auto_merge = merge_pr = _no  # type: ignore[assignment]
 
 
+# G95: a run with --offline reads the PBI and writes nothing to GitHub. Any call that would change the issue, a
+# PR or the Project is skipped and answers with an empty value, so the stages run the same way with no side effect.
+WRITE_CALLS = {
+    "comment": "", "comment_pr": "", "reply_thread": "", "set_auto_merge": "", "merge_pr": "", "open_pr": "",
+    "set_status": None, "set_label": None, "link": None, "create_item": {}, "add_to_project": None,
+}
+
+
+class OfflineAdapter:
+    """Reads go to the inner adapter. A write is skipped and answers the empty value in WRITE_CALLS."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def __getattr__(self, name):
+        attr = getattr(self.inner, name)
+        if name not in WRITE_CALLS:
+            return attr
+        return lambda *args, **kwargs: WRITE_CALLS[name]
+
+
 def get_adapter(cfg: dict, github=None) -> PbiAdapter:
     kind = (cfg.get("pbi") or {}).get("adapter", "github")
     if kind == "github":

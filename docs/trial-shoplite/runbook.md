@@ -59,7 +59,7 @@ Fill in one block per run.
 - Gate result: `PASS (partial)`. Before the G96 fix, E1 passed while PBI 57 depends on P-01 (PBI #55), which is open.
 - Hooks seen / blocked: none.
 - Validator findings and retries: `gherkin: L156 scenario has no 'When' step`. The agent fixed it itself in the same session.
-- Manual steps I had to invent (→ gaps.md): offline run still wrote to GitHub (G95). Open decision.
+- Manual steps I had to invent (→ gaps.md): an offline run still wrote to GitHub (G95). Fixed: `--offline` makes no GitHub write, so the run commits locally.
 - Artifact quality: not reviewed by a person yet.
 
 ## CI pass

@@ -106,7 +106,9 @@ class RunContext:
         code = self.code_dir if self.code_dir and (Path(self.code_dir) / hc.OVERRIDES_FILE).is_file() \
             else self.code_clone or self.code_dir
         cfg = hc.load_config(self.specs_clone or self.specs_dir, code_dir=code)
-        return hc.for_pbi(cfg, self.pbi, repo=self.specs_clone or self.specs_dir, workflow=self.workflow)
+        cfg = hc.for_pbi(cfg, self.pbi, repo=self.specs_clone or self.specs_dir, workflow=self.workflow)
+        cfg["offline"] = bool(self.offline)   # G95: the stages read the flag from the cfg of the run
+        return cfg
 
     def step(self, cfg: dict | None = None) -> rs.Step:
         return rs.Step(cfg=cfg or self.cfg(), role=self.role, pbi=self.pbi, task=self.task,
@@ -599,7 +601,8 @@ def stage_finish(ctx: RunContext, open_pr: bool = True) -> dict:
     if result["outcome"] == "needs_human":
         say(f"finish: needs a human.\n{result['reason']}")
     elif result["outcome"] == "committed":
-        say(f"finish: committed on {result['branch']} (no push, no PR: --no-pr)")
+        why = "offline: no push, no PR" if ctx.offline else "no push, no PR: --no-pr"
+        say(f"finish: committed on {result['branch']} ({why})")
     elif result["outcome"] == "nothing_to_answer":
         say(f"finish: {result['reason']} on PR #{ctx.pr_number}")
     elif result["outcome"] == "replied":
@@ -1264,7 +1267,7 @@ def build_parser() -> argparse.ArgumentParser:
                             help="agent CLI of this run: claude | codex | opencode | a key of `providers` "
                                  "(default: `provider:` in harness.yaml, then HARNESS_PROVIDER)")
             sp.add_argument("--offline", action="store_true",
-                            help="no GitHub: E3/E7/E8 SKIPPED, no labels or status")
+                            help="no GitHub writes: the PBI is read, E3/E7/E8 SKIPPED; no label, status, push or PR (G95)")
         return sp
 
     sp = step_args(sub.add_parser("run", help="gate → prepare → agent → finish"), new=True)
