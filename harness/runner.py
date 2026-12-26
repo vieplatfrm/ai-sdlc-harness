@@ -447,11 +447,19 @@ def config_env(ctx: RunContext) -> dict:
     return {n: values[n] for n in names if n in values}
 
 
+def git_identity_env() -> dict:
+    """G98: the agent's commits carry the harness identity. The agent may not set one itself (the stop hook
+    blocks git config), so a run with no identity could not commit."""
+    return {"GIT_AUTHOR_NAME": rs.BOT_NAME, "GIT_AUTHOR_EMAIL": rs.BOT_EMAIL,
+            "GIT_COMMITTER_NAME": rs.BOT_NAME, "GIT_COMMITTER_EMAIL": rs.BOT_EMAIL}
+
+
 def agent_env(ctx: RunContext, cfg: dict) -> dict:
     """The agent's environment: run context in, GitHub tokens out (P4)."""
     drop = ("GITHUB_TOKEN", "GH_TOKEN", "GITHUB_OUTPUT")
     env = {k: v for k, v in os.environ.items() if k not in drop}
     env.update(config_env(ctx))
+    env.update(git_identity_env())
     base = (cfg.get("repos") or {}).get("code_default_branch", "develop")
     env.update({
         "HARNESS_HOME": str(HARNESS_HOME), "HARNESS_ROLE": ctx.role, "HARNESS_PBI": ctx.pbi,

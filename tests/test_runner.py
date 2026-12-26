@@ -172,6 +172,13 @@ def test_offline_run_reads_the_pbi_and_writes_nothing_to_github(env):
                                                              "--format=%(refname)", "refs/heads").split()
 
 
+def test_agent_commits_carry_the_harness_identity():
+    """G98: the agent cannot set a git identity itself, so its environment carries the harness one."""
+    env = runner.git_identity_env()
+    assert env == {"GIT_AUTHOR_NAME": "sdlc-harness[bot]", "GIT_AUTHOR_EMAIL": rs.BOT_EMAIL,
+                   "GIT_COMMITTER_NAME": "sdlc-harness[bot]", "GIT_COMMITTER_EMAIL": rs.BOT_EMAIL}
+
+
 def test_offline_adapter_passes_reads_and_skips_writes():
     from harness.adapters import OfflineAdapter
 
