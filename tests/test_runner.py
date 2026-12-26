@@ -706,6 +706,24 @@ def test_auto_merge_on_a_clean_pr_merges_it_now(env, monkeypatch):
     assert ctx.stages["finish"]["auto_merge"] == {"state": "merged", "detail": "merged"}
 
 
+def test_require_green_reaches_the_clean_status_merge(env, monkeypatch):
+    """G97: `--require-green` (HARNESS_REQUIRE_GREEN) must hold on the merge that GitHub's clean status leads to."""
+    set_human_merge(env["repo"], "no-open-questions")
+    monkeypatch.setattr(rs, "open_questions", lambda step, wd: [])
+    monkeypatch.setenv("HARNESS_REQUIRE_GREEN", "1")
+
+    def refuse(repo, pr, on, method="squash"):
+        raise RuntimeError("GitHub 200: Pull request Pull request is in clean status")
+
+    seen = []
+    monkeypatch.setattr(env["adapter"], "set_auto_merge", refuse, raising=False)
+    monkeypatch.setattr(env["adapter"], "merge_pr", lambda repo, pr, method="squash", require_green=False:
+                        seen.append(require_green) or "merged", raising=False)
+    ctx = run_po(env)
+    assert seen == [True]
+    assert ctx.stages["finish"]["auto_merge"] == {"state": "merged", "detail": "merged"}
+
+
 def test_auto_merge_failure_does_not_fail_the_run(env, monkeypatch):
     set_human_merge(env["repo"], "no-open-questions")
     monkeypatch.setattr(rs, "open_questions", lambda step, wd: [])
