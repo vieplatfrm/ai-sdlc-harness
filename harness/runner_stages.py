@@ -594,7 +594,9 @@ def auto_merge(step: Step, a, url: str, wd: Path) -> dict | None:
                     raise
                 # G83: GitHub refuses auto-merge on a PR that can merge now (nothing left to wait for).
                 # The policy says merge when no question is open, so merge it.
-                result = {"state": "merged", "detail": a.merge_pr(repo, pr, method)}
+                # G97: --require-green holds here too: a merge of a PR whose checks are not green waits.
+                result = {"state": "merged", "detail": a.merge_pr(
+                    repo, pr, method, require_green=bool(os.environ.get("HARNESS_REQUIRE_GREEN")))}
     except Exception as exc:  # no permission, auto-merge off in the repo, ...
         result = {"state": "failed", "detail": alog.redact(str(exc))[:300]}
     step.audit("auto_merge", step="finish", pr=pr, **result)
