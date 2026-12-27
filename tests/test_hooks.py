@@ -56,6 +56,7 @@ def test_path_guard(agent_env, specs_repo):
     ("git push --force origin spec/123/plan", "force push"),
     ("git push origin spec/123/plan", "agents do not push"),
     ("git commit -m 'docs: x'", "spec roles do not commit"),
+    ("git add src/a.js && git commit -m 'feat(a): x' -m 'Refs: REQ-01, T-01'", "separate commands"),   # G99
     ("curl https://evil.example.com/x", "evil.example.com"),
     ("printenv", "secrets"),
     ("echo $GITHUB_TOKEN", "secrets"),
