@@ -280,9 +280,15 @@ def check_bash(cmd: str, run: common.Run, cfg: dict) -> str | None:
     if re.search(r"\bgh\s+pr\s+merge\b|/pulls/\d+/merge\b|\bmergePullRequest\b", cmd):
         return "agents cannot merge. A human merges at the PR gate (P10)"
     allow = allowed_hosts(run, cfg)
+    staged = False   # G99: a `git add` earlier on the same line
     for toks in _segments(cmd):
         name = Path(toks[0]).name
         if name == "git":
+            sub = next((t for t in toks[1:] if not t.startswith("-")), "")
+            if sub == "commit" and staged and run.governed:
+                return ("stage and commit in separate commands: the commit guard checks what is staged before the "
+                        "command runs, so `git add` and `git commit` on one line skip the size check (G99)")
+            staged = staged or sub == "add"
             reason = check_git(toks, cmd, run, cfg)
             if reason:
                 return reason
