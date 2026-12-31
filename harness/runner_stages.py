@@ -615,6 +615,14 @@ def merge_now(cfg: dict, role: str, a, repo: str, pr) -> tuple[bool, str]:
         return False, alog.redact(str(exc))[:200]
 
 
+def uncommitted_problems(wd: Path) -> list[str]:
+    """G101: a code role's PR is made from its commits, not from the work tree. A file the agent staged or
+    edited but did not commit is not in the PR, and CI then fails on it (PBI 56 T-01: docs/dev-notes was
+    staged, not committed; the exit gate read the work tree and passed)."""
+    lines = run_git(wd, "status", "--porcelain", "--untracked-files=no").splitlines()
+    return [f"not committed (the PR would miss it): {line[3:]}" for line in lines if line.strip()]
+
+
 def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = None) -> dict:
     """Stamp, final exit gate, commit, scope check, then push + PR + status.
     Returns {"outcome": "pr_opened" | "replied" | "nothing_to_answer" | "committed" | "needs_human", ...}.
@@ -644,6 +652,8 @@ def finish(step: Step, open_pr: bool = True, progress_rows: list[dict] | None = 
                             code_repo=step.code_dir, base=f"origin/{base}" if code_role else None,
                             head="HEAD")
     problems = [f"{r.path}: {f}" for r in reports for f in r.findings if f.severity == "error"]
+    if code_role:
+        problems += uncommitted_problems(wd)
     pr_desc = wd / ops.PR_DESCRIPTION
     if not pr_desc.is_file() and not rv:  # a review run keeps the PR description unless it changes
         problems.append(f"{ops.PR_DESCRIPTION} is missing")

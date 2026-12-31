@@ -874,6 +874,24 @@ def test_every_agent_of_the_workflows_exists(cfg):
     assert (runner.HARNESS_HOME / "agents" / "orchestrator.md").is_file()
 
 
+# ---------------------------------------------------------------- uncommitted output (G101)
+
+def test_a_staged_output_that_is_not_committed_is_reported(tmp_path):
+    """G101: PBI 56 T-01 staged docs/dev-notes but did not commit it; the PR missed the file and CI failed."""
+    import subprocess
+    git = lambda *a: subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True)
+    ident = ("-c", "user.name=t", "-c", "user.email=t@t")
+    git("init", "-q")
+    (tmp_path / "src.js").write_text("a\n")
+    git("add", "src.js")
+    git(*ident, "commit", "-q", "-m", "feat: src")
+    assert rs.uncommitted_problems(tmp_path) == []
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "56-T-01.md").write_text("notes\n")
+    git("add", "docs/56-T-01.md")
+    assert rs.uncommitted_problems(tmp_path) == ["not committed (the PR would miss it): docs/56-T-01.md"]
+
+
 # ---------------------------------------------------------------- a finished PBI (G64)
 
 def test_complete_sets_done_and_takes_the_running_labels_off(env):
