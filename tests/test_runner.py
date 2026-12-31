@@ -96,7 +96,7 @@ class FakeAdapter:
 
     def get_item(self, item_id):
         self.calls.append(("get_item", str(item_id)))
-        return {"id": str(item_id), "title": "Lock an account", "body": "...", "labels": ["ready"], "url": "u"}
+        return {"id": str(item_id), "title": "Lock an account", "body": "...", "labels": ["ready"], "url": "u", "state": "open"}
 
     def set_label(self, item_id, label, on=True):
         self.calls.append(("set_label", label, on))
@@ -888,6 +888,28 @@ def test_complete_refuses_a_pbi_that_is_not_done(env, capsys):
     with pytest.raises(runner.UsageError, match="is not done"):
         runner.cmd_complete(argparse.Namespace(pbi=PBI, repo=str(env["repo"]), code_dir=None))
     assert "set_status" not in env["adapter"].names()
+
+
+# ---------------------------------------------------------------- start a PBI (G100)
+
+def test_start_adds_the_trigger_label_to_an_open_pbi(env, capsys):
+    env["adapter"].get_item = lambda item_id: {"id": item_id, "state": "open", "labels": []}
+    assert runner.main(["start", "--pbi", PBI, "--repo", str(env["repo"])]) == 0
+    assert ("set_label", "ready", True) in env["adapter"].calls
+    assert "added the 'ready' label" in capsys.readouterr().out
+
+
+def test_start_leaves_a_pbi_that_already_has_the_label(env, capsys):
+    assert runner.main(["start", "--pbi", PBI, "--repo", str(env["repo"])]) == 0  # fake item has `ready`
+    assert "set_label" not in env["adapter"].names()
+    assert "already has" in capsys.readouterr().out
+
+
+def test_start_refuses_a_closed_pbi(env):
+    env["adapter"].get_item = lambda item_id: {"id": item_id, "state": "closed", "labels": []}
+    with pytest.raises(runner.UsageError, match="only an open PBI"):
+        runner.cmd_start(argparse.Namespace(pbi=PBI, repo=str(env["repo"]), code_dir=None))
+    assert "set_label" not in env["adapter"].names()
 
 
 def test_a_new_run_takes_a_stale_needs_human_label_off(env):
