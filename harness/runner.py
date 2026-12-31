@@ -1186,6 +1186,24 @@ def cmd_complete(args) -> int:
     return EXIT_OK
 
 
+def cmd_start(args) -> int:
+    """Start a PBI: add its trigger label (`ready`) to the issue, so the entry gate passes (G100).
+    An open PBI that already has the label is left as it is; a closed one is refused."""
+    specs_dir = _specs_dir(args)
+    cfg = pbi_cfg(hc.load_config(specs_dir), args.pbi, specs_dir)
+    label = ((cfg.get("pbi") or {}).get("github") or {}).get("trigger_label", "ready")
+    a = rs.adapter(cfg)
+    item = a.get_item(args.pbi)
+    if item.get("state") != "open":
+        raise UsageError(f"PBI {args.pbi} is {item.get('state')}: only an open PBI can start")
+    if label in item.get("labels", []):
+        say(f"PBI {args.pbi}: already has the '{label}' label")
+        return EXIT_OK
+    a.set_label(args.pbi, label, on=True)
+    say(f"PBI {args.pbi}: added the '{label}' label; run: harness run --role requirements --pbi {args.pbi}")
+    return EXIT_OK
+
+
 def cmd_clean(args) -> int:
     """Remove the worktrees of local runs: finished runs, one --run-id, or --all."""
     cfg = hc.load_config(_specs_dir(args))
@@ -1332,6 +1350,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--pbi", required=True)
     sp.add_argument("--code-dir")
     sp.set_defaults(fn=cmd_complete)
+
+    sp = sub.add_parser("start", help="start a PBI: add its trigger label (ready) so the entry gate passes")
+    sp.add_argument("--repo", default=".")
+    sp.add_argument("--pbi", required=True)
+    sp.add_argument("--code-dir")
+    sp.set_defaults(fn=cmd_start)
 
     sp = sub.add_parser("clean", help="remove the worktrees of local runs")
     sp.add_argument("--repo", default=".")
